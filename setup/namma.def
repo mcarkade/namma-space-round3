@@ -1,0 +1,25 @@
+Bootstrap: docker
+From: nvidia/cuda:12.8.1-devel-ubuntu24.04
+
+# The pipeline image for Apptainer (Linux GPU machines without root). Contents: setup/image.sh.
+# Build from the repository root:  apptainer build --fakeroot namma.sif setup/namma.def
+# Run:                             apptainer exec --nv namma.sif python pipeline/run.py ...
+
+%files
+    setup/image.sh /opt/image.sh
+
+%environment
+    export PATH=/opt/colmap/bin:/opt/node/bin:/opt/venv/bin:$PATH
+    export NAMMA_COLMAP=/opt/colmap/bin/colmap
+    export NAMMA_VOCAB_TREE=/opt/cache/vocab_tree_faiss_flickr100K_words256K.bin
+    export TORCH_HOME=/opt/cache/torch
+    export LC_ALL=C.UTF-8
+
+%post
+    bash /opt/image.sh
+
+%test
+    /opt/colmap/bin/colmap -h | head -2
+    /opt/colmap/bin/colmap mapper -h | grep -q ba_global_backend
+    /opt/node/bin/node --version
+    /opt/venv/bin/python -c "import pycolmap, cv2, numpy, torch, gsplat; print('pycolmap', pycolmap.__version__, 'torch', torch.__version__, 'gsplat', gsplat.__version__)"

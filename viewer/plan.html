@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0c0f14" />
+    <title>Floor plan editor | Namma Space</title>
+    <link rel="stylesheet" href="./src/style.css" />
+    <link rel="stylesheet" href="./src/plan-editor.css" />
+    <script type="module" src="./src/plan-editor.js"></script>
+  </head>
+  <body class="plan-editor">
+    <header class="plan-header">
+      <div class="plan-title">
+        <a href="./index.html">Namma Space</a>
+        <h1>Floor plan editor</h1>
+      </div>
+      <div class="plan-actions">
+        <button id="open-plan" type="button">Open plan</button>
+        <button id="save-plan" class="primary" type="button" disabled>Download plan.json</button>
+        <input id="plan-file" type="file" accept=".json,application/json" hidden />
+      </div>
+    </header>
+    <main class="plan-layout">
+      <aside class="plan-sidebar" aria-label="Plan details">
+        <section>
+          <div class="plan-section-heading">
+            <h2>Floors</h2>
+            <button id="add-floor" type="button">Add floor</button>
+          </div>
+          <div id="floor-list" aria-label="Floors"></div>
+          <div id="floor-details" hidden>
+            <div class="plan-actions plan-floor-actions">
+              <button id="load-image" type="button">Choose image</button>
+              <button id="remove-floor" type="button">Remove floor</button>
+            </div>
+            <p id="image-name" class="plan-note"></p>
+            <p id="floor-scale" class="plan-note"></p>
+          </div>
+          <input id="image-file" type="file" accept="image/*" hidden />
+        </section>
+        <section id="place-list-section" hidden>
+          <div class="plan-section-heading">
+            <h2>Places</h2>
+            <button id="paste-places" type="button">Paste names</button>
+          </div>
+          <p id="place-count" class="plan-note" hidden></p>
+          <button id="read-places" type="button" hidden>Read places from the plan</button>
+          <input id="read-places-file" type="file" accept=".json,application/json" hidden />
+          <details id="read-places-unmatched" hidden>
+            <summary></summary>
+            <ul></ul>
+          </details>
+          <div id="plan-places" aria-label="Place names"></div>
+        </section>
+        <section id="selection" hidden>
+          <h2 id="selected-name"></h2>
+          <p id="selected-help" class="plan-note"></p>
+          <div class="plan-actions">
+            <button id="edit-selection" type="button" hidden>Edit details</button>
+            <button id="set-centre" type="button" hidden>Mark room centre</button>
+            <button id="delete-selection" type="button">Delete</button>
+          </div>
+        </section>
+      </aside>
+      <section id="plan-workspace" class="plan-workspace" aria-label="Plan workspace">
+        <header id="plan-tools" class="plan-tools" hidden>
+          <div id="drawing-tools" class="plan-actions" role="group" aria-label="Drawing tools">
+            <button type="button" data-tool="select" aria-pressed="true">Select</button>
+            <button type="button" data-tool="pan" aria-pressed="false">Pan</button>
+            <button type="button" data-tool="scale" aria-pressed="false">Set scale</button>
+            <button type="button" data-tool="corridor" aria-pressed="false">Corridor</button>
+            <button type="button" data-tool="area" aria-pressed="false">Open area</button>
+            <button type="button" data-tool="stairs" aria-pressed="false">Stairs</button>
+            <button type="button" data-tool="lifts" aria-pressed="false">Lift</button>
+            <button type="button" data-tool="markers" aria-pressed="false">Taped marker</button>
+          </div>
+          <div class="plan-actions">
+            <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+            <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+            <button id="fit-image" type="button">Fit image</button>
+          </div>
+        </header>
+        <div id="plan-sheet" class="plan-sheet">
+          <canvas id="plan-canvas" aria-label="Floor plan drawing" aria-describedby="plan-hint" hidden></canvas>
+          <div id="plan-empty" class="plan-empty">
+            <h2 id="empty-title">Add your first floor</h2>
+            <p id="empty-help">Use the floor code from the survey.</p>
+            <button id="empty-action" class="primary" type="button">Add floor</button>
+          </div>
+        </div>
+        <footer class="plan-footer">
+          <p id="plan-hint" hidden></p>
+          <button id="finish-shape" type="button" hidden>Finish trace</button>
+          <button id="cancel-tool" type="button" hidden>Cancel</button>
+          <button id="remove-name" type="button" hidden>Remove unplaced name</button>
+        </footer>
+      </section>
+    </main>
+    <footer class="plan-status">
+      <p id="plan-status" role="status">Draft saved on this device as you work.</p>
+      <button id="undo-plan" type="button" disabled>Undo</button>
+    </footer>
+    <dialog id="plan-dialog" aria-labelledby="plan-dialog-title">
+      <form id="plan-form">
+        <h2 id="plan-dialog-title"></h2>
+        <div id="plan-form-fields"></div>
+        <p id="plan-form-error" role="alert" hidden></p>
+        <div class="plan-actions">
+          <button id="dismiss-dialog" type="button">Cancel</button>
+          <button id="submit-dialog" class="primary" type="submit"></button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

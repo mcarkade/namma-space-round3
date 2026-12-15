@@ -1,0 +1,8 @@
+node_modules
+dist
+# The synthetic grid and geometry are generated locally. Only the example names are source.
+public/scenes/*
+!public/scenes/index.json
+!public/scenes/test-house/
+public/scenes/test-house/*
+!public/scenes/test-house/pois.json

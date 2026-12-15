@@ -1,0 +1,232 @@
+﻿# Namma Space viewer
+
+Explore a building in a browser with WebGL2. Use WASD and the mouse, the arrow keys, or touch.
+The viewer uses three.js and [Spark](https://sparkjs.dev) to render the Gaussian splats.
+The static site loads its code and scene from the same host and uses system fonts.
+
+## Run
+
+```
+npm ci
+node tools/make_test_scene.mjs   # synthetic two-floor house -> public/scenes/test-house/
+npm run dev                      # http://127.0.0.1:5173/
+npm test                         # navigation and movement tests (node --test)
+npm run build                    # static site in dist/ (base './', works from any sub-path)
+npm run preview
+```
+
+URL options: `?scene=<id>` (default: first entry of `public/scenes/index.json`),
+`?debug=1` (FPS, frame time, position, layer), `?lock=0` (drag look without mouse capture),
+`?lod=0` (disable Spark LoD), `?power=low` (ask the browser for the integrated GPU),
+`?tour=1` (after Start, play the supplied tour hands-free with place controls hidden).
+If no tour file is available, the viewer opens for normal exploration. The default scene
+is the synthetic test house. Development can open any local scene with `?scene=<id>`.
+Production builds ship the scenes listed in `public/scenes/index.json`.
+
+## Open a finished scene
+
+The launcher assembles the tested app and the selected scene in `output/site/`. Run `bash namma.sh --serve` from the extracted project. Serve that directory alone when deploying. Keep raw video, surveys, reports and draft places outside the visitor site. Test the actual destination link after changing the host.
+
+## Find and label places
+
+- Once a scene has named places, select **Navigation** or press **/** to search by name, alias, category or floor. Use the arrow keys to select a
+  result and **Enter** for directions, or choose **Go there** to jump next to it.
+- Click or tap any place label or map pin to open its details. With the mouse captured,
+  aim at the label and click or press **E**. The card shows its floor and distance. Choose
+  **Directions** to walk there or **Go there** to teleport.
+- Press **M** for the full map and use the tabs to change floors. Scroll to zoom and drag to pan.
+  Click or tap open floor to set a walking waypoint. The map marks the route endpoint in blue.
+  Close the map to follow the blue line, which replaces the dotted filmed path during a route.
+- The cyan line marks the walking route. The panel shows remaining distance, estimated
+  walking time at 1.3 m/s and the next floor change. Routes update when you leave the line.
+  **Guide me** or **G** walks the route for you, up and down stairs, at walking pace. Moving, a deliberate look,
+  **Stop guide** or **G** takes back control; arriving ends it. The guide only turns the view and walks forward
+  through the normal movement rules, aiming at the furthest route point it can reach in a straight line
+  (`src/guide.js`). **Clear** or **X** removes the route. **Esc** pauses or resumes and keeps active directions.
+  The route clears when you are within 1 m, the last step is clear and the destination is the closest
+  pin on that floor. If the destination is unreachable, the route ends at the closest reachable grid cell.
+
+### Edit places as an operator
+
+Open `?scene=<id>&edit=1`, start the viewer and press **T**. You can also choose **Edit place**
+from a search result or a pin. The visitor URL without `edit=1` only reads the served list,
+even in the same browser.
+
+1. Choose a floor. Click a walkable spot at the entrance or choose **Add at my feet** where
+   you are standing. For **Use crosshair**, aim down at a nearby floor before opening the editor.
+   Scroll or pinch to zoom and drag empty space to pan.
+2. Enter the name, category and any other search terms. Choose **Save place**, then **Done**
+   to start another. To correct a place, select its pin, label or name. Drag the pin or click
+   the correct entrance, then save. To move across floors, select the new floor before clicking.
+   **Cancel** drops unfinished changes. **Undo** reverses up to 50 actions since the last reload,
+   including saves, deletions, imports and dismissals.
+3. **Still to place** lists names from `place_names.json` such as `{"floor": 0, "name": "Help desk"}`.
+   Select a name to work on its assigned floor. Each placed pin clears one matching entry,
+   ignoring case and extra spaces. **Paste names** adds unplaced entries, one per line.
+4. In **Doors to check**, select a pin and use **View in 3D** to inspect the entrance.
+   Correct the name or location if needed. Tick **I checked the name and doorway** and
+   select **Save as checked**. Ordinary saves leave the check open. Changing the name or
+   location reopens it. For a suggestion, choose **Review**, then **Save reviewed place**
+   or **Cancel**. Use **Dismiss** for a false detection.
+5. **Export pois.json** downloads the full list including unplaced names. Resolve missing places
+   before handing it over. Keep a backup, replace `scenes/<id>/pois.json` on the served site,
+   then reload `?scene=<id>` and check search and directions. Run
+   `node tools/check_routes.mjs <scene-folder>` from `viewer/` on the updated folder.
+
+Drafts stay in this browser for each scene. **Import** replaces the draft with a saved
+`pois.json`. **Use site list** restores the version loaded when this page opened.
+If storage is blocked, export before reloading or closing the tab.
+
+## Optional venue features
+
+The opening floor loads first. The remaining floor models load in the background, nearest first. A jump to an unloaded floor waits for the model. For an unplugged phone walk, load a plain scene URL without a destination and wait for **Ready to explore**. This improves startup time but still uses memory for every floor.
+
+Add these fields only to surveyed entries in the **served** `pois.json`. Edit the pins first, preserve a copy and confirm the result from a clean profile.
+
+| Feature | Data and behaviour |
+|---|---|
+| Place photo | Add `"photo":"east-door.webp"` and copy the approved image into the scene's `photos/` folder. Use a plain filename containing letters, digits, hyphens or underscores plus .jpg, .jpeg, .png or .webp. |
+| QR code | On a hosted HTTPS domain, open a published pin and choose **QR code**. The viewer generates the link on the device. It opens directions from the entrance. The control stays hidden on localhost, raw IPs and unpublished pins. |
+| Lift | Add the same `"lift":"east"` to the exact waiting point on each floor served by that lift, once per floor. Select **Via lift** for another floor. The viewer checks both walking legs and waits for confirmation at the lift. In AR, exit the session there, continue from the other floor and align again. This does not certify an accessible route. |
+| Another wing | List each complete scene in `scenes/index.json`. On the exit pin add `"connection":{"scene":"east","entry":"west-gate","name":"East wing","poi":"reception"}`. Use published IDs. After walking to the exit, confirm the transition at the real entrance. The other scene starts at that entrance and routes to the optional goal. Add a separate return link if verified. |
+
+Run `node tools/check_routes.mjs <scene-folder>` for each scene, including the destination scene. A lift or linked exit is a handoff. No walking segment is drawn through an unobserved gap. For a plan comparison of separate wings use `python pipeline/site_map.py --help` from the repository root.
+
+## Trace a floor plan
+
+Open `http://127.0.0.1:5173/plan.html` while the local viewer is running. The editor
+works without internet and keeps the draft and its images in the current browser.
+Add each floor using its survey code, choose a plan photo or screenshot, then mark
+both ends of a measured distance to set the scale. Trace the walkable areas and
+mark stairs, lifts and any taped markers. Paste the place names once, then select
+each name and click its door on the correct floor.
+
+**Download plan.json** saves the marks. Put the source images alongside it with the
+filenames shown in the editor. **Open plan** restores the marks and asks for any
+images the browser needs. Once a scene has a fitted plan image, its map shows the
+**Show floor plan** switch. **Edit places** lists any placements flagged for review.
+
+## AR directions (Android Chrome)
+
+The directions panel shows **Walk with AR** on phones that support WebXR AR, such as Chrome on an ARCore phone.
+The scene needs two named places at least 3 m apart on the same floor for alignment.
+It opens the camera and draws the route as chevrons on the real floor, a few metres ahead.
+
+1. Choose **Directions** to your destination, then **Walk with AR**. **You are at** starts with a suggestion
+   from the 3D view. Select your actual place and floor, stand at that spot, aim at the floor by your feet and
+   tap **I'm here**.
+2. Under **Point at**, choose a second named spot on the same floor, ideally about 6 m away. Walk closer if
+   needed. Aim the ring at the exact floor point and tap **Mark**. Repeat both marks if their spacing differs
+   from the map by more than 12% or their height difference is off by more than 40 cm.
+3. Walk. The card shows the floor, the next turn or stairs, the distance and the walking time. The route is
+   planned again when you are more than 1.2 m off it. When the route is out of view, a hint at the top says
+   whether it is to your left, to your right or behind you. If drift puts the phone inside a wall on the map,
+   the route starts from a walkable spot within 1 m. If tracking drops, stop and point at the floor. Directions
+   hide until tracking returns. Arrival requires a clear last step within 1 m on the destination floor.
+   For nearby doors, the phone compares distances to the pins using your position before the map adjustment.
+4. If a third independent place is available, **Check** measures horizontal offset there without changing alignment. Over 50 cm, check the mark again or realign. **Back** skips it.
+5. **Realign** corrects a shift. Mark a named floor point on your current level. If the heading is wrong or the
+   mark height is off by more than 40 cm, use **Realign** then **Start over** to repeat both marks.
+   **Exit AR** returns to the 3D view.
+
+The two marks fix the turn and shift between the phone's tracking and the model; the scale is the model's own
+(from the tape). Code: `src/ar.js` (session and overlay), `src/ar-places.js` (which places to suggest),
+`src/ar-math.js` (alignment), `src/path.js` (cues).
+
+`node tools/ar_check.mjs http://127.0.0.1:5173/ --headless` checks the flow in desktop Chrome
+with simulated tracking against the dev server.
+The real WebXR session also runs on an Android 13 x86_64 emulator with ARCore, Emulator 35.6.11 and the
+Chromium 144 x64 snapshot (Graphite off); the virtual room is small, so use two places about 3 m apart
+(Welcome Room and Central Corridor in the test house). The final test needs a phone.
+
+Run `node tools/check_routes.mjs public/scenes/<id>` after exporting the scene's
+`pois.json`. It tests all ordered pairs of placed destinations and checks body
+clearance along each route against the walkable grid. The JSON report includes the first failed
+sample on each blocked route. When available, `examples.detours` gives one route per floor
+where a straight walk fails, and `examples.crossFloor` gives the shortest passing route between
+floors. Walk these examples in the viewer to check the grid against visible rooms and obstacles.
+
+## Scene contract
+
+`public/scenes/index.json` is `[{"id": "...", "name": "..."}]`. A scene is the folder
+`public/scenes/<id>/` containing:
+
+- `manifest.json`: `name`, `splat` (`.spz` or `.ply`), optional `splatQuaternion [x,y,z,w]`
+  (applied to the splat mesh), `eyeHeight`, `spawn {position (feet), yaw}`, `floors [{name,y}]`,
+  `nav {file, origin [x0,z0], cell, width, depth, layers}`, `bounds`.
+  Optional `storeySplats ["storey1.spz", "storey2.spz", ...]`, one per entry of `floors`, each
+  trained on that storey in the shared frame: the viewer then loads these instead of `splat` and
+  shows the walker's storey. The floor changes only when the feet are within 30% of the floor
+  spacing of another floor's level, so a half-landing does not flicker between storeys.
+  Optional `notices [{text, floor, position [x, footY, z]}]`: signs drawn in the scene, such as
+  stairs that lead out of the captured floors. They are not places: not searchable, not routed to.
+- the splat file (keep each file under 100 MB).
+- `nav.bin`: Int16 little-endian, no header, index `layer*(D*W) + row*W + col`, value = walkable
+  floor height in millimetres (world Y), `-32768` = not walkable. Column runs along +X, row along +Z,
+  cell centre `x = x0 + (col+0.5)*cell`, `z = z0 + (row+0.5)*cell`.
+- optional `tour.json`: `{step, points: [[x, eyeY, z, yaw, pitch], ...]}`, points `step` metres apart:
+  the filmed path. The viewer draws it as a dotted line on the floor (menu: **Walking path**) and
+  puts a walker that is boxed in on every side back on its nearest point.
+- optional `pois.json`: an array of places. IDs are stable and unique within a scene.
+  Categories are `room`, `zone`, `item` and `facility`. Position is `[x, footY, z]` in
+  metres and `floor` is the zero-based index in the manifest's `floors` array. An
+  unplaced entry has both `position` and `floor` set to `null`.
+  The editor keeps the original capture fields and plan IDs. For a checked door,
+  `door_review` records the name, floor, position and any capture mark the operator checked.
+  A saved suggestion keeps its original ID and source in `reviewed_suggestion`.
+
+```json
+[
+  {
+    "id": "reading-room",
+    "name": "Reading Room",
+    "category": "room",
+    "aliases": ["library"],
+    "position": [3.15, 3.05, 2.2],
+    "floor": 1
+  }
+]
+```
+
+World frame: metres, +Y up, yaw 0 looks toward -Z. A valid `nav` grid is required for walking. Missing or corrupt navigation shows a loading error.
+
+### Movement rules (`src/nav.js`)
+
+Controls: WASD or arrows to move, mouse to look, Shift to walk faster, Esc to pause,
+and M for the map. The pause card has Resume and mouse sensitivity. Phones use a left
+thumb joystick and right thumb look. Quality adapts automatically.
+
+At the target position every layer is looked up and the walkable height **nearest the current foot
+height** is taken, provided it is at most 0.30 m higher or lower. If none qualifies the move is
+blocked. The 0.11 m body radius is checked against cell rectangles at the exact foot position. Small
+substeps prevent tunnelling, wall contacts remove the blocked motion, and the remaining motion
+slides along the wall. Velocity easing starts and stops promptly without resetting on wall contact.
+
+Authoring note for the pipeline: because the nearest surface wins, ground cells **under a staircase**
+should be marked not walkable (no headroom), otherwise the player can walk under the stairs instead of
+climbing them.
+
+## Layout
+
+```
+src/nav.js        pure grid logic (no three.js / DOM), unit-tested
+src/route.js      layered A* with walking clearances and line-of-sight smoothing
+src/route-worker.js  runs route searches away from the render loop
+src/pois.js       per-scene edits, import/export and fuzzy search
+src/wayfinding.js  floor ribbons, projected pins and route progress
+src/navigation-ui.js  search, POI cards and navigation dialog
+src/place-editor.js   operator map, survey names, suggestions and undo
+src/map-input.js      shared mouse and touch controls for both maps
+src/player.js    look, smoothed velocity, nav movement, critically damped eye height
+src/input.js     keyboard, pointer-lock look, touch joystick + drag look
+src/minimap.js   per-level offscreen canvas, corner map, large map, walking waypoints
+src/scene.js     manifest, nav.bin, byte-progress download, clean errors
+src/quality.js   GPU-based automatic quality with frame-time adaptation
+src/main.js      renderer, Spark, state machine (loading / menu / playing / paused / map)
+tools/make_test_scene.mjs   fixture generator (also self-checks that the stairs are walkable)
+tools/e2e.mjs               Playwright run against the fixture (needs the dev server)
+```
+
+With Chrome installed and the dev server running, use
+`node tools/e2e.mjs http://127.0.0.1:5173/ --headless`. Omit `--headless` for a
+visible browser. Playwright is installed with the viewer's development dependencies.

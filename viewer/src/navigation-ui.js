@@ -1,0 +1,230 @@
+﻿import { PlaceEditor } from './place-editor.js';
+import { placePhoto, searchPois } from './pois.js';
+import { $ } from './ui.js';
+
+export function metres(distance) {
+  return distance < 10 ? `${distance.toFixed(1)} m` : `${Math.round(distance)} m`;
+}
+
+/** The viewer URL for a scene opened with directions to one place; other query parameters are dropped. */
+export function placeLink(href, sceneId, poiId) {
+  const url = new URL(href);
+  url.search = '';
+  url.hash = '';
+  url.searchParams.set('scene', sceneId);
+  url.searchParams.set('poi', poiId);
+  return url.toString();
+}
+
+// A phone scanning the laptop's localhost URL would try to open itself.
+export function canShareQr({ protocol, hostname }) {
+  return protocol === 'https:' && hostname.includes('.') &&
+    !/(^|\.)(localhost|local)\.?$|^\d+\.\d+\.\d+\.\d+$/.test(hostname);
+}
+
+export class NavigationUi {
+  constructor(wayfinding, { edit, mapFloor, suspend, resume, dismiss, onPlacesChanged }) {
+    this.wayfinding = wayfinding;
+    this.store = wayfinding.store;
+    this.suspend = suspend;
+    this.resume = resume;
+    this.dismiss = dismiss;
+    this.onPlacesChanged = onPlacesChanged;
+    this.dialog = $('place-dialog');
+    this.query = $('place-query');
+    this.resultsEl = $('place-results');
+    if (edit) this.editor = new PlaceEditor(this, mapFloor);
+
+    this.dialog.addEventListener('cancel', (e) => {
+      e.preventDefault();
+      this.close();
+    });
+    $('place-close').addEventListener('click', () => this.close());
+    for (const id of ['open-search', 'pause-search']) $(id).addEventListener('click', () => this.openSearch());
+    for (const [id, jump] of [['search-route', false], ['search-jump', true], ['poi-route', false], ['poi-jump', true]]) {
+      $(id).addEventListener('click', () => this.go(this.mode === 'info' ? this.poi : this.results[this.selected]?.poi, jump));
+    }
+    for (const id of ['search-lift', 'poi-lift']) {
+      $(id).addEventListener('click', () => {
+        const goal = this.mode === 'info' ? this.poi : this.results[this.selected]?.poi;
+        if (!goal) return;
+        this.close(true);
+        this.wayfinding.viaLift(goal).catch(() => {
+          this.wayfinding.clear();
+          this.openInfo(goal);
+          this.status('Could not check both lift stops. Try Directions.');
+        });
+      });
+    }
+    this.wayfinding.onTransfer = (leg) => this.openTransfer(leg);
+    $('poi-link').addEventListener('click', () => this.copyLink(this.poi));
+    $('poi-qr').addEventListener('click', () => this.toggleQr(this.poi));
+    $('place-photo').onload = () => { $('place-photo').hidden = false; };
+    this.query.addEventListener('input', () => this.renderSearch());
+    this.query.addEventListener('keydown', (e) => {
+      if (e.isComposing || !this.results.length) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const next = this.selected + (e.key === 'ArrowDown' ? 1 : -1);
+        this.selectResult(Math.max(0, Math.min(this.results.length - 1, next)), true);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        this.go(this.results[this.selected].poi, false);
+      }
+    });
+  }
+
+  get open() { return this.dialog.open; }
+
+  show(mode, title) {
+    this.mode = mode;
+    this.dialog.classList.toggle('editing', mode === 'edit');
+    $('place-title').textContent = title;
+    for (const panel of ['search', 'info', 'edit', 'transfer']) $(`place-${panel}`).hidden = panel !== mode;
+    this.status('');
+    if (!this.open) {
+      // Make the dialog active before exiting pointer lock.
+      this.dialog.showModal();
+      this.suspend();
+    }
+  }
+
+  close(play = false) {
+    if (!this.open || (this.mode === 'edit' && !this.editor.canLeave())) return;
+    this.dialog.close();
+    if (play) this.resume();
+    else this.dismiss();
+  }
+
+  status(message) {
+    $('place-status').textContent = message;
+    $('place-status').hidden = !message;
+  }
+
+  openSearch() {
+    this.show('search', 'Search places');
+    this.query.value = '';
+    this.renderSearch();
+    this.query.focus();
+  }
+
+  openInfo(poi) {
+    this.poi = poi;
+    const player = this.wayfinding.player.pos;
+    const [x, y, z] = poi.position;
+    const distance = metres(Math.hypot(x - player.x, y - player.y, z - player.z));
+    const floor = this.wayfinding.floorName(poi.floor);
+    this.show('info', poi.name);
+    $('place-meta').textContent = `${poi.category} · ${floor} · ${distance} in a straight line`;
+    const photo = $('place-photo');
+    const src = placePhoto(this.store.sceneId, poi.photo);
+    photo.hidden = true;
+    photo.alt = poi.name;
+    if (src) photo.src = src;
+    else photo.removeAttribute('src');
+    const shareable = this.store.isPublished(poi.id);
+    $('poi-qr').hidden = !shareable || !canShareQr(location);
+    $('place-qr').hidden = true;
+    $('poi-qr').setAttribute('aria-expanded', 'false');
+    $('poi-link').disabled = !shareable;
+    $('poi-link').title = shareable ? '' : 'Only published places can be shared. Export and publish pois.json first.';
+    $('poi-lift').hidden = !this.wayfinding.liftsTo(poi).length;
+    $('poi-route').focus();
+  }
+
+  async toggleQr(poi) {
+    const panel = $('place-qr');
+    if (panel.hidden) {
+      try {
+        const { renderSVG } = await import('uqr');
+        if (!this.open || this.mode !== 'info' || this.poi !== poi) return;
+        const link = placeLink(location.href, this.store.sceneId, poi.id);
+        const svg = renderSVG(link, { border: 4, ecc: 'M' });
+        panel.querySelector('img').src = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+      } catch {
+        this.status('Could not show a QR code. Use Copy link instead.');
+        return;
+      }
+    }
+    panel.hidden = !panel.hidden;
+    $('poi-qr').setAttribute('aria-expanded', String(!panel.hidden));
+  }
+
+  /** Copy a link that opens this scene with directions to the place. */
+  async copyLink(poi) {
+    if (!poi) return;
+    const url = placeLink(location.href, this.store.sceneId, poi.id);
+    try {
+      await navigator.clipboard.writeText(url);
+      this.status('Link copied. It opens this place with directions from the entrance.');
+    } catch {
+      this.status(`Copy this link: ${url}`);
+    }
+  }
+
+  renderSearch() {
+    const { placed, floors, player } = this.wayfinding;
+    this.results = searchPois(placed, this.query.value, floors, player.pos);
+    this.resultsEl.replaceChildren(...this.results.map(({ poi, floor, distance }, i) => {
+      const option = document.createElement('div');
+      option.id = `place-result-${i}`;
+      option.setAttribute('role', 'option');
+      const name = document.createElement('strong');
+      name.textContent = poi.name;
+      const meta = document.createElement('small');
+      meta.textContent = `${poi.category} · ${floor} · ${metres(distance)} direct`;
+      option.append(name, meta);
+      option.addEventListener('click', () => {
+        this.selectResult(i);
+        this.query.focus();
+      });
+      return option;
+    }));
+    $('place-empty').hidden = this.results.length > 0;
+    $('search-route').disabled = $('search-jump').disabled = this.results.length === 0;
+    this.selectResult(this.results.length ? 0 : -1);
+    this.resultsEl.scrollTop = 0;
+  }
+
+  selectResult(index, scroll = false) {
+    this.selected = index;
+    $('search-edit').disabled = index < 0;
+    $('search-lift').hidden = !this.wayfinding.liftsTo(this.results[index]?.poi).length;
+    for (const [i, row] of [...this.resultsEl.children].entries()) {
+      row.setAttribute('aria-selected', String(i === index));
+    }
+    const row = this.resultsEl.children[index];
+    if (row) this.query.setAttribute('aria-activedescendant', row.id);
+    else this.query.removeAttribute('aria-activedescendant');
+    if (scroll) row?.scrollIntoView({ block: 'nearest' });
+  }
+
+  go(poi, jump) {
+    if (!poi) return;
+    if (jump && !this.wayfinding.jump(poi)) {
+      this.status('There is nowhere to stand near this place on its floor.');
+      return;
+    }
+    this.close(true);
+    if (!jump) this.wayfinding.directions(poi);
+  }
+
+  openTransfer(leg) {
+    this.show('transfer', leg.instruction);
+    $('transfer-note').textContent = leg.href
+      ? 'This passage is outside the captured area. Open the next scene when you reach its entrance.'
+      : `Continue from the lift exit toward ${leg.goal.name}. If using AR, align again on that floor.`;
+    const button = $('transfer-continue');
+    button.textContent = leg.label;
+    button.onclick = () => {
+      if (leg.href) return location.assign(leg.href);
+      if (!this.wayfinding.player.teleport(...leg.exit.position)) {
+        this.status('The lift exit is blocked. Try another route.');
+        return;
+      }
+      this.close(true);
+      this.wayfinding.directions(leg.goal);
+    };
+    button.focus();
+  }
+}

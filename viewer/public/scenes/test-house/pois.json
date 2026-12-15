@@ -1,0 +1,9 @@
+[
+  {"id":"entrance","name":"Entrance","category":"facility","aliases":["entry"],"position":[2.5,0,0.95],"floor":0},
+  {"id":"welcome-room","name":"Welcome Room","category":"room","aliases":["lobby"],"position":[4.6,0,2.35],"floor":0},
+  {"id":"east-gallery","name":"East Gallery","category":"room","aliases":["exhibit hall"],"position":[10.65,0,2.85],"floor":0},
+  {"id":"pillar","name":"Stone Pillar","category":"item","aliases":["column"],"position":[9.1,0,1.45],"floor":0},
+  {"id":"central-corridor","name":"Central Corridor","category":"zone","aliases":["hallway"],"position":[6.3,0,4.9],"floor":0},
+  {"id":"stair-entrance","name":"Stair Entrance","category":"facility","aliases":["stairwell"],"position":[11.75,0,6.3],"floor":0},
+  {"id":"reading-room","name":"Reading Room","category":"room","aliases":["library"],"position":[3.15,3.05,2.2],"floor":1}
+]

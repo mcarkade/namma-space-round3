@@ -1,0 +1,24 @@
+{
+  "name": "namma-space-viewer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "First-person web viewer for a Gaussian-splat reconstruction (three.js + Spark)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test \"test/*.test.js\"",
+    "scene:test": "node tools/make_test_scene.mjs"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@sparkjsdev/spark": "^2.4.0",
+    "three": "^0.186.1",
+    "uqr": "0.1.3"
+  },
+  "devDependencies": {
+    "playwright": "^1.64.1",
+    "vite": "^8.3.5"
+  }
+}

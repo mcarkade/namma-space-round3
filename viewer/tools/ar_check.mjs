@@ -1,0 +1,213 @@
+// AR directions flow in real Chrome, with the phone's tracking simulated: no WebXR session is opened.
+// The phone space is the model turned and shifted by a known amount; the check marks two places, walks,
+// realigns and arrives, and compares the drawn chevrons and cues with the model.
+//   node tools/ar_check.mjs [baseUrl] [--headless]      (dev server running; test-house fixture)
+import { chromium } from 'playwright';
+
+const base = (process.argv.find((a) => a.startsWith('http')) ?? 'http://127.0.0.1:5173/').replace(/\/?$/, '/');
+const browser = await chromium.launch({ channel: 'chrome', headless: process.argv.includes('--headless') });
+const page = await browser.newPage({ viewport: { width: 412, height: 915 } });
+const errors = [];
+page.on('pageerror', (e) => errors.push(e.message));
+page.on('console', (m) => m.type() === 'error' && !/X4122|X3203|X3550|\[vite\]|Program Info Log|ReadPixels/.test(m.text()) && errors.push(m.text()));
+await page.goto(`${base}?scene=test-house&debug=1`);
+await page.waitForFunction(() => window.__viewer?.state === 'menu', null, { timeout: 60000 });
+await page.click('#start');
+
+const results = await page.evaluate(async () => {
+  const { ArNavigation } = await import('/src/ar.js');
+  const { toPhone, toModel } = await import('/src/ar-math.js');
+  const { THREE, wayfinding } = window.__viewer;
+  const $ = (id) => document.getElementById(id);
+  const out = {};
+  const truth = { yaw: 0.9, t: [1.5, -0.2, -3] };
+  const place = (id) => wayfinding.placed.find((p) => p.id === id);
+  const ar = new ArNavigation({ wayfinding, onEnd: () => {} });
+  ar.renderer = ar.createRenderer();
+  Object.assign(ar, {
+    session: { end() {} }, destination: place('reading-room'), heights: [], T: null, route: null,
+    floorY: null, lastPos: null, startGuess: [2.5, 0, 2], // the fixture's spawn, next to the entrance
+  });
+  ar.fillPlaces();
+  ar.setPhase('here');
+  const chosen = () => ar.places[Number($('ar-place').value)]?.id;
+  out.suggestHere = { place: chosen(), button: $('ar-mark').textContent };
+  // Aim the ring at a place's floor (the phone stands over the spot, as when looking down at your feet).
+  const markAt = (id, phone) => {
+    if (id) $('ar-place').value = String(ar.places.indexOf(place(id)));
+    ar.hit = phone;
+    ar.viewer = [phone[0], phone[1] + 1.4, phone[2]];
+    ar.viewerY = phone[1] + 1.4;
+    ar.mark();
+  };
+  // "I'm here" with no floor seen yet: the floor is taken straight below the phone.
+  const standHere = (model) => {
+    ar.hit = null;
+    ar.viewer = toPhone(truth, [model[0], model[1] + 1.4, model[2]]);
+    ar.viewerY = ar.viewer[1];
+    ar.mark();
+  };
+  let clock = performance.now();
+  const standAt = async (model) => {
+    ar.viewer = toPhone(truth, [model[0], model[1] + 1.4, model[2]]);
+    ar.lost = false;
+    for (let i = 0; i < 60; i++) {
+      clock += 2000;
+      ar.guide(clock);
+      await new Promise((r) => setTimeout(r, 30));
+      if (ar.route && !ar.planning) break;
+    }
+    ar.guide(clock);
+  };
+
+  // A wrong second place is refused (8.2 m in the model, marked 5 m away).
+  markAt('entrance', toPhone(truth, place('entrance').position));
+  markAt('east-gallery', toPhone(truth, [7.5, 0, 0.95]));
+  out.refused = { phase: ar.phase, text: $('ar-step').textContent };
+
+  // Two good marks: "I'm here" at the suggested entrance, then the suggested second place, 5 cm off.
+  $('ar-place').value = String(ar.places.indexOf(place('entrance')));
+  standHere(place('entrance').position);
+  out.suggestPoint = { place: chosen(), text: $('ar-step').textContent, label: $('ar-place-label').textContent };
+  const g = place(chosen()).position;
+  markAt(null, toPhone(truth, [g[0] + 0.05, g[1], g[2]]));
+  out.aligned = { phase: ar.phase, yawError: Math.abs(ar.T.yaw - truth.yaw), text: $('ar-step').textContent };
+
+  await standAt([3.0, 0, 1.5]);
+  const original = { transform: ar.T, route: ar.route, heights: ar.heights.length, viewer: ar.viewer };
+  const checkAt = (dx, dy, dz) => {
+    const [x, y, z] = place('welcome-room').position;
+    $('ar-place').value = String(ar.places.indexOf(place('welcome-room')));
+    ar.hit = toPhone(original.transform, [x + dx, y + dy, z + dz]);
+    $('ar-mark').click();
+    return $('ar-step').textContent;
+  };
+  const offer = !ar.checkButton.hidden;
+  ar.checkButton.click();
+  const excluded = ['entrance', 'pillar', 'reading-room'].every((id) =>
+    $('ar-place').options[ar.places.indexOf(place(id))].disabled);
+  const checking = ar.phase === 'check' && !ar.routeGroup.visible && !ar.checkButton.hidden;
+  ar.checkButton.click();
+  out.skip = { offer, excluded, checking, back: ar.phase === 'guide' && ar.routeGroup.visible };
+  ar.guide(clock);
+  ar.checkButton.click();
+  const wrongLevel = checkAt(0, 3, 0);
+  const small = checkAt(0.18, 0.02, 0.24);
+  ar.guide(clock);
+  ar.checkButton.click();
+  const large = checkAt(0.42, 0, -0.56);
+  out.offset = { wrongLevel, small, large, unchanged: ar.T === original.transform && ar.route === original.route &&
+    ar.heights.length === original.heights && ar.viewer === original.viewer && ar.phase === 'guide' };
+  ar.guide(clock);
+  ar.routeGroup.updateMatrixWorld(true);
+  const shown = ar.chevrons.filter((c) => c.visible);
+  // Each chevron, carried into phone space by the group, must sit where the model point maps.
+  const worst = Math.max(...shown.map((c) => {
+    const w = c.getWorldPosition(new THREE.Vector3());
+    const want = toPhone(ar.T, [c.position.x, c.position.y, c.position.z]);
+    return Math.hypot(w.x - want[0], w.y - want[1], w.z - want[2]);
+  }));
+  const first = shown[0]?.position;
+  out.start = {
+    chevrons: shown.length, worst, floor: $('ar-floor').textContent, cue: $('ar-cue').textContent, detail: $('ar-detail').textContent,
+    firstOnRoute: first ? Math.min(...ar.route.points.map((p) => Math.hypot(p[0] - first.x, p[2] - first.z))) : null,
+    routeEnd: ar.route.points.at(-1),
+  };
+
+  // three's window loop also calls frame() without an XR frame once the session runs: that must not read as lost.
+  ar.lost = false;
+  ar.frame(0, undefined);
+  out.windowLoop = { lost: ar.lost };
+
+  // The hint points out the route when it is out of view. Phone level and facing -Z, or looking down with the
+  // top edge toward -Z.
+  const yaw0 = { x: 0, y: 0, z: 0, w: 1 };
+  const down = { x: Math.sin(-0.7), y: 0, z: 0, w: Math.cos(-0.7) };
+  const lookAt = (q, [dx, dz]) => {
+    ar.orientation = q;
+    ar.showLook(toModel(ar.T, [ar.viewer[0] + dx, ar.viewer[1], ar.viewer[2] + dz]));
+    return $('ar-look').hidden ? '' : $('ar-look').textContent;
+  };
+  out.look = {
+    ahead: lookAt(yaw0, [0, -2]), behind: lookAt(yaw0, [0, 2]), left: lookAt(yaw0, [-2, 0]),
+    right: lookAt(yaw0, [2, 0]), downAhead: lookAt(down, [0, -2]),
+  };
+  ar.orientation = null;
+
+  // Drift into a wall cell (beside the stairs): the route starts from the nearest floor the body fits.
+  ar.route = null;
+  await standAt([5.57, 0, 3.8]);
+  out.wall = { points: ar.route?.points.length ?? 0, detail: $('ar-detail').textContent, start: ar.lastPos };
+
+  await standAt(place('stair-entrance').position);
+  out.stairs = { cue: $('ar-cue').textContent };
+
+  // Drift: the phone thinks it is 0.5 m off. Realign at the place it suggests near the stairs.
+  ar.setPhase('realign');
+  out.suggestRealign = { place: chosen(), text: $('ar-step').textContent };
+  const c = place(chosen()).position;
+  const corrected = place(chosen());
+  markAt(null, toPhone(truth, [c[0] + 0.5, c[1], c[2]]));
+  out.realign = { phase: ar.phase, text: $('ar-step').textContent, shift: Math.hypot(...toModel(ar.T, [0, 0, 0]).map((v, i) => v - toModel(truth, [0, 0, 0])[i])) };
+  await standAt(place('stair-entrance').position);
+  out.excludesCorrection = !ar.canCheck(corrected);
+
+  ar.T = { ...truth };
+  ar.setTransform();
+  await standAt(place('reading-room').position);
+  out.arrived = { detail: $('ar-detail').textContent, floor: $('ar-floor').textContent, chevrons: ar.chevrons.filter((x) => x.visible).length };
+  wayfinding.transfer = { instruction: 'Take East lift to Ground floor.' };
+  ar.guide(clock);
+  out.transfer = { detail: $('ar-detail').textContent, cue: $('ar-cue').textContent };
+  wayfinding.transfer = null;
+  // Standing directly below the goal can still project onto the very end of the old path.
+  const [x, , z] = place('reading-room').position;
+  ar.viewer = toPhone(truth, [x, 1.4, z]);
+  ar.guide(clock + 2000);
+  out.below = { detail: $('ar-detail').textContent, floor: $('ar-floor').textContent };
+  await standAt([x, 0, z]);
+  out.replanned = { detail: $('ar-detail').textContent, chevrons: ar.chevrons.some((c) => c.visible) };
+  return out;
+});
+
+let failed = 0;
+const check = (ok, name, detail) => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  (${JSON.stringify(detail)})`);
+  if (!ok) failed++;
+};
+const r = results;
+check(r.suggestHere.place === 'entrance' && r.suggestHere.button === "I'm here", 'step 1 suggests the place nearest the 3D view', r.suggestHere);
+check(r.refused.phase === 'here' && /mark again/.test(r.refused.text), 'marks at the wrong spacing are refused', r.refused);
+check(r.suggestPoint.place === 'pillar' && /Pillar, about 6\.\d m away/.test(r.suggestPoint.text) && r.suggestPoint.label === 'Point at',
+  'step 2 suggests an exact spot in sight, about 6 m away', r.suggestPoint);
+check(r.suggestRealign.place && r.suggestRealign.place !== 'reading-room' && /Realign/.test(r.suggestRealign.text), 'realign suggests a place on the current floor', r.suggestRealign);
+check(r.aligned.phase === 'guide' && r.aligned.yawError < 0.02, 'two marks align the phone with the model', r.aligned);
+check(Object.values(r.skip).every(Boolean), 'optional check excludes alignment points and other floors, Back resumes', r.skip);
+check(r.offset.unchanged && /this floor/.test(r.offset.wrongLevel) && /30 cm/.test(r.offset.small) &&
+  !/realign/.test(r.offset.small) && /70 cm.*realign/.test(r.offset.large),
+  'independent offset warns above 50 cm without adjusting the route', r.offset);
+check(r.excludesCorrection, 'the last realignment cannot validate itself', r.excludesCorrection);
+check(r.start.chevrons >= 5 && r.start.worst < 1e-4, 'chevrons ahead, placed in phone space by the alignment', r.start);
+check(r.start.firstOnRoute !== null && r.start.firstOnRoute < 2, 'the first chevron is on the route', r.start.firstOnRoute);
+check(r.start.floor === 'Ground floor' && /m · about/.test(r.start.detail) && r.start.cue, 'floor, distance, time and cue shown', r.start);
+check(r.windowLoop.lost === false, 'a call without an XR frame leaves tracking as it was', r.windowLoop);
+check(r.look.ahead === '' && r.look.downAhead === '' && /behind/.test(r.look.behind) && /left/.test(r.look.left)
+  && /right/.test(r.look.right), 'the hint points out a route behind or beside the view', r.look);
+check(r.wall.points > 1 && !/No walking route/.test(r.wall.detail), 'a phone inside a wall cell still gets a route', r.wall);
+check(r.stairs.cue === 'Stairs up to First floor', 'stairs announced at the entrance without the length of the flight', r.stairs);
+check(r.realign.phase === 'guide' && /moved (4\d|5\d) cm/.test(r.realign.text), 'realign reports the drift it removed', r.realign);
+check(/arrived/.test(r.arrived.detail) && r.arrived.floor === 'First floor' && r.arrived.chevrons === 0, 'arrival on the upper floor', r.arrived);
+check(r.transfer.detail === 'Take East lift to Ground floor.' && /Exit AR.*realign/.test(r.transfer.cue),
+  'a transfer gives onward instructions instead of final arrival', r.transfer);
+check(!/arrived/.test(r.below.detail) && r.below.floor === 'Ground floor', 'no arrival on the floor below while replanning', r.below);
+check(!/arrived/.test(r.replanned.detail) && r.replanned.chevrons, 'arrows resume after replanning', r.replanned);
+check(!errors.length, 'no console errors', errors);
+const shot = process.argv.find((a) => a.startsWith('--shot='))?.slice(7);
+if (shot) {
+  // The overlay as it looks while guiding (over the 3D view here; over the camera on the phone).
+  await page.evaluate(() => { document.getElementById('ar').hidden = false; });
+  await page.screenshot({ path: shot });
+}
+await browser.close();
+console.log(failed ? `${failed} failed` : 'all AR checks passed');
+process.exit(failed ? 1 : 0);
