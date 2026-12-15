@@ -1,10 +1,10 @@
 # Namma Space
 
-Team mcarkade · IIT Bombay Techfest 2026
+Team mcarkade Â· IIT Bombay Techfest 2026
 
 Find a room by name, see the entrance in 3D and follow a route between floors. The viewer renders Gaussian splats for appearance. It uses a separate map of walkable surfaces for step heights, collisions and directions. The same route can guide a visitor in the browser or in WebXR on a supported phone.
 
-The source repository has three PDFs in `team/print/`. Start with the **capture SOP** for fieldwork. The **technical abstract** explains the design and evidence. The **runbook** covers the team’s checks and presentation. The processing ZIP is separate and contains no recordings.
+The source repository has three PDFs in `team/print/`. Start with the **capture SOP** for fieldwork. The **technical abstract** explains the design and evidence. The **runbook** covers the teamâ€™s checks and presentation. The processing ZIP is separate and contains no recordings.
 
 ## Run a prepared ZIP
 
