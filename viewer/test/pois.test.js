@@ -38,6 +38,7 @@ test('duplicate names appear on both floors with their floor labels', () => {
   const list = [copy(shipped[0], { name }), copy(shipped.at(-1), { name })];
   assert.deepEqual(searchPois(list, name, floors, from).map((r) => r.floor), ['Ground floor', 'First floor']);
   assert.equal(searchPois(list, 'Help desk first', floors, from)[0].poi.floor, 1);
+  assert.deepEqual(searchPois(list, 'helpdesk', floors, from).map((r) => r.floor), ['Ground floor', 'First floor']);
 });
 
 test('local POI edits, drafts and deletions persist by scene without replacing new shipped POIs', () => {
@@ -55,6 +56,10 @@ test('local POI edits, drafts and deletions persist by scene without replacing n
   assert.deepEqual(restored.find((p) => p.id === added.id), added);
   assert.ok(!restored.some((p) => p.id === shipped[1].id));
   assert.deepEqual(new PoiStore('other', shipped, storage).list(), shipped);
+  const newMap = new PoiStore('house', shipped, storage, 'different-walking-grid');
+  assert.deepEqual(newMap.list(), shipped);
+  newMap.put(draft);
+  assert.deepEqual(new PoiStore('house', shipped, storage, 'different-walking-grid').list(), [...shipped, draft]);
 });
 
 test('export/import round-trips removals, Unicode, and unplaced names', () => {

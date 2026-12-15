@@ -1,8 +1,9 @@
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { NavGrid } from '../src/nav.js';
 import { sceneTransfer } from '../src/transfers.js';
-import { PoiStore, placePhoto, walkablePin } from '../src/pois.js';
+import { PoiStore, doorChecked, placePhoto, walkablePin } from '../src/pois.js';
+import { readPlanFit } from '../src/plan-fit.js';
 import { Router } from '../src/route.js';
 
 function checkPath(nav, points) {
@@ -72,8 +73,12 @@ try {
   }
 
   const router = new Router(nav, manifest.floors);
+  const fit = existsSync(resolve(scene, 'plan_fit.json')) ? readPlanFit(JSON.parse(read('plan_fit.json')), manifest.floors) : new Map();
+  const flagged = new Set([...fit.values()].flatMap((floor) => floor.checks));
   const report = {
     scene: manifest.name,
+    doorsToCheck: placed.filter((p) => (p.capture_mark || flagged.has(p.id)) && !doorChecked(p))
+      .map((p) => ({ id: p.id, name: p.name, floor: manifest.floors[p.floor].name })),
     placedPois: placed.length,
     pairs: placed.length * (placed.length - 1),
     crossFloorPairs: 0,

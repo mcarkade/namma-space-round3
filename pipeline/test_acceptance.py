@@ -45,6 +45,25 @@ class Acceptance(unittest.TestCase):
         self.assertNotIn("routes", result)
         self.assertTrue(any("pois.json" in msg for msg in result["problems"]))
 
+    def test_routes_can_pass_while_doors_still_need_review(self):
+        path = self.scene / "pois.json"
+        pins = json.loads(path.read_text(encoding="utf-8"))
+        pins[0]["capture_mark"] = "R01-1"
+        path.write_text(json.dumps(pins))
+        (self.scene / "plan_fit.json").write_text(json.dumps({"floors": [
+            {"floor": "GF", "floor_index": 0, "ambiguous": True, "places": [{"id": pins[1]["id"]}]}]}))
+        report = check(self.scene, self.run_dir)
+        self.assertEqual(report["routes"]["reached"], 42)
+        self.assertEqual(len(report["routes"]["doorsToCheck"]), 2)
+        self.assertTrue(any("Confirm the name and doorway" in msg for msg in report["problems"]))
+        for pin in pins[:2]:
+            pin["door_review"] = {k: pin[k] for k in ("name", "floor", "position", "capture_mark") if k in pin}
+        path.write_text(json.dumps(pins))
+        self.assertEqual(check(self.scene, self.run_dir)["routes"]["doorsToCheck"], [])
+        pins[0]["name"] = "Other entrance"
+        path.write_text(json.dumps(pins))
+        self.assertEqual(check(self.scene, self.run_dir)["routes"]["doorsToCheck"][0]["name"], "Other entrance")
+
 
 if __name__ == "__main__":
     unittest.main()

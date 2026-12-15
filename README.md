@@ -4,7 +4,7 @@ Team mcarkade · IIT Bombay Techfest 2026
 
 Find a room by name, see the entrance in 3D and follow a route between floors. The viewer renders Gaussian splats for appearance. It uses a separate map of walkable surfaces for step heights, collisions and directions. The same route can guide a visitor in the browser or in WebXR on a supported phone.
 
-The source repository has three PDFs in `team/print/`. Start with the **capture SOP** for fieldwork. The **technical abstract** explains the design and evidence. The **runbook** covers the team’s checks and presentation. The processing ZIP is separate and contains no recordings.
+The [capture SOP](https://github.com/mcarkade/namma-space-round3/blob/round3/team/print/round3-sop.pdf) covers fieldwork. The [technical abstract](https://github.com/mcarkade/namma-space-round3/blob/round3/team/print/round3-abstract.pdf) explains the design and evidence. The [runbook](https://github.com/mcarkade/namma-space-round3/blob/round3/team/print/round3-runbook.pdf) covers preparation, checks and the live demonstration. The processing ZIP is separate and contains no recordings.
 
 ## Run a prepared ZIP
 
@@ -43,7 +43,7 @@ Run the quick map on the GPU while a return to the site is possible. Check each 
 ### Input
 
 - Working videos use names such as `R01_GF_Walk.mp4`, `R02_StairsA_GF-FF.mp4` and `R03_StairsA_FF-GF.mp4`. Codes ascend from B2, B1, GF, FF, SF and TF to 4F and higher. Film the corridor on each floor a staircase joins.
-- A continuous take spanning floors uses a reviewed `<stem>_sections.csv` next to the original in `field/videos/`. Use the header `start_s,take` and one row per section, for example `0,R01_FF_Walk`, `80,R02_StairsA_FF-SF`, `130,R03_SF_Walk`. Use the real times. The last section runs to the end. Prepare this layout separately from the stock import. Keep matching pose, metadata or mark files if using instrumented captures.
+- For a video spanning several floors type `multi` in the guide. Enter each section and its elapsed start time in seconds or `m:ss`. Type `back` to correct the previous answer. Press Enter when there are no more changes. The first section starts at zero. The guide produces a `<stem>_sections.csv` next to the original in `field/videos/`. Use the header `start_s,take` and one row per section, for example `0,R01_FF_Walk`, `80,R02_StairsA_FF-SF`, `130,R03_SF_Walk`. Use the real times. The last section runs to the end. If preparing by hand, use this same layout. Keep matching pose, metadata or mark files if using instrumented captures.
 - The survey names the floors and lists destinations by floor. Taped lens height sets single-floor scale. For connected floors the mean riser height times the number of rises sets their vertical separation. Enter flight counts from bottom to top. The template is under `team/` in source and `input/` in the ZIP.
 - The launcher reads `input/plan/plan.json` when packed. An optional traced plan or `--detect-places` produces suggestions. Place entrances by hand if suggestions are absent or wrong. These steps do not require retraining.
 

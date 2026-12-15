@@ -7,6 +7,7 @@ far outside the walkable area (sky seen through windows, floaters) are clipped. 
 80 MB its colour detail (spherical-harmonic degree) is reduced until it fits.
 """
 import argparse
+import hashlib
 import json
 import shutil
 import subprocess
@@ -107,12 +108,17 @@ def main():
             (out / stale).unlink(missing_ok=True)
 
     shutil.copyfile(args.nav / "nav.bin", out / "nav.bin")
+    grid = hashlib.sha256(json.dumps(nav, sort_keys=True).encode())
+    with (out / "nav.bin").open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            grid.update(block)
     floors = [{"name": f.get("name") or f"Floor {i}", "y": f["y"]} for i, f in enumerate(align["floors"], 1)]
     for floor, aligned in zip(floors, align["floors"]):
         if "code" in aligned:
             floor["code"] = aligned["code"]
     manifest = {
         "name": args.name,
+        "gridId": grid.hexdigest()[:16],
         "splat": next(iter(files)),
         "splatQuaternion": [0, 0, 0, 1],
         "units": "metres", "up": "+y",

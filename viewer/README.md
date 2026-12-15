@@ -73,7 +73,8 @@ even in the same browser.
    then reload `?scene=<id>` and check search and directions. Run
    `node tools/check_routes.mjs <scene-folder>` from `viewer/` on the updated folder.
 
-Drafts stay in this browser for each scene. **Import** replaces the draft with a saved
+Drafts stay in this browser for each scene. A new walking grid gets a separate draft, even
+when the URL is reused. **Import** replaces the draft with a saved
 `pois.json`. **Use site list** restores the version loaded when this page opened.
 If storage is blocked, export before reloading or closing the tab.
 

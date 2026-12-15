@@ -61,6 +61,10 @@ export class NavigationUi {
     $('poi-qr').addEventListener('click', () => this.toggleQr(this.poi));
     $('place-photo').onload = () => { $('place-photo').hidden = false; };
     this.query.addEventListener('input', () => this.renderSearch());
+    this.resultsEl.addEventListener('scroll', () => {
+      const list = this.resultsEl;
+      if (this.mode === 'search' && list.scrollTop + list.clientHeight >= list.scrollHeight - 120) this.appendResults();
+    });
     this.query.addEventListener('keydown', (e) => {
       if (e.isComposing || !this.results.length) return;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -165,10 +169,25 @@ export class NavigationUi {
   renderSearch() {
     const { placed, floors, player } = this.wayfinding;
     this.results = searchPois(placed, this.query.value, floors, player.pos);
-    this.resultsEl.replaceChildren(...this.results.map(({ poi, floor, distance }, i) => {
+    this.resultsEl.replaceChildren();
+    this.appendResults();
+    $('place-empty').hidden = this.results.length > 0;
+    $('search-route').disabled = $('search-jump').disabled = this.results.length === 0;
+    this.selectResult(this.results.length ? 0 : -1);
+    this.resultsEl.scrollTop = 0;
+  }
+
+  appendResults() {
+    const start = this.resultsEl.childElementCount;
+    const page = this.results.slice(start, start + 40);
+    this.resultsEl.append(...page.map(({ poi, floor, distance }, offset) => {
+      const i = start + offset;
       const option = document.createElement('div');
       option.id = `place-result-${i}`;
       option.setAttribute('role', 'option');
+      option.setAttribute('aria-selected', 'false');
+      option.setAttribute('aria-posinset', i + 1);
+      option.setAttribute('aria-setsize', this.results.length);
       const name = document.createElement('strong');
       name.textContent = poi.name;
       const meta = document.createElement('small');
@@ -180,20 +199,16 @@ export class NavigationUi {
       });
       return option;
     }));
-    $('place-empty').hidden = this.results.length > 0;
-    $('search-route').disabled = $('search-jump').disabled = this.results.length === 0;
-    this.selectResult(this.results.length ? 0 : -1);
-    this.resultsEl.scrollTop = 0;
   }
 
   selectResult(index, scroll = false) {
+    if (index >= this.resultsEl.childElementCount) this.appendResults();
+    this.resultsEl.children[this.selected]?.setAttribute('aria-selected', 'false');
     this.selected = index;
     $('search-edit').disabled = index < 0;
     $('search-lift').hidden = !this.wayfinding.liftsTo(this.results[index]?.poi).length;
-    for (const [i, row] of [...this.resultsEl.children].entries()) {
-      row.setAttribute('aria-selected', String(i === index));
-    }
     const row = this.resultsEl.children[index];
+    row?.setAttribute('aria-selected', 'true');
     if (row) this.query.setAttribute('aria-activedescendant', row.id);
     else this.query.removeAttribute('aria-activedescendant');
     if (scroll) row?.scrollIntoView({ block: 'nearest' });

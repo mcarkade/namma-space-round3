@@ -226,4 +226,21 @@ with TemporaryDirectory() as tmp:
     for row in ("8,R02_SF_Corridor", "0,R02_Stairs_FF-SF", "33,R02_Stairs_FF-SF", "nan,R02_FF_Room"):
         sections.write_text(f"start_s,take\n0,R01_FF_Corridor\n{row}\n")
         assert takecheck.check(video, stock=True)["problems"], row
+    sections.unlink()
+    original = video.rename(root / "VID 1042.mp4")
+    field = root / "field"
+    answers = ["multi", "1", "0:03", "0:15", "back", "0:08", "2", "1 2 A", "back", "1 2 B", "16", "2", "0:24", "2 1 B", "",
+               "145", "n", "", "Lobby", "", "Lab", "10 9", "15"]
+    with patch("builtins.input", side_effect=answers):
+        stock_walk(root, field, guide=True)
+    working, = (field / "videos").glob("*.mp4")
+    assert working.read_bytes() == original.read_bytes()
+    assert [v[2] for v in takecheck.folders.sections(working)] == ["floor2", "stairsB2-3", "floor3", "stairsB3-2"]
+    assert not takecheck.check(working, stock=True, decode=True)["problems"]
+    with patch("builtins.input", side_effect=[""] * 9):
+        stock_walk(root, field, guide=True)
+    with (field / "capture_log.csv").open(encoding="utf-8") as f:
+        log = list(csv.DictReader(f))
+    assert len(log) == 4 and {row["original_file"] for row in log} == {original.name}
+    assert json.loads((field / "measurements.json").read_text())["stairs"][0]["flights"] == [10, 9]
 print("takecheck: continuous walk, original timestamps and separate stair directions OK")

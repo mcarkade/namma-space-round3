@@ -189,6 +189,26 @@ await shot(page, '02-spawn');
 {
   await page.keyboard.press('/');
   await page.waitForSelector('#place-query:focus');
+  const largerRoster = await V(page, () => {
+    const way = __viewer.wayfinding;
+    const old = way.placed;
+    const query = document.getElementById('place-query');
+    const list = document.getElementById('place-results');
+    const search = (q) => { query.value = q; query.dispatchEvent(new Event('input')); };
+    try {
+      way.placed = Array.from({ length: 105 }, (_, i) => ({ ...old[0], id: String(i), name: 'Office ' + (100 + i) }));
+      search('office');
+      const first = list.childElementCount;
+      for (let i = 0; i < 42; i++) query.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+      const selected = list.querySelector('[aria-selected=true]')?.id;
+      search('Office205');
+      return first < 105 && selected === 'place-result-42' && list.childElementCount === 0;
+    } finally {
+      way.placed = old;
+      search('');
+    }
+  });
+  check(largerRoster, 'arrow keys reach later results and non-existent room numbers have no match');
   const start = await pos(page);
   await page.keyboard.type('librray');
   await page.keyboard.press('ArrowDown');

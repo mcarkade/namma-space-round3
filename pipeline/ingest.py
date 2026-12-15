@@ -126,34 +126,87 @@ def prompt(label, default="", parse=str):
             print(f"  {exc}")
 
 
-def guide_clips(sheet, columns, rows):
-    print("\nFor each video enter the floor (0 ground, 1 first, B1 basement) or skip.")
-    print("For stairs enter start and end, e.g. 0 1 for up, 1 0 for down. Add B for a second staircase.")
-    print("Add an optional note after a comma, e.g. 0, lobby to library and back.\n")
+def walk_part(text, expected=None):
+    data, _, notes = text.partition(",")
+    parts = data.upper().split()
+    if not 1 <= len(parts) <= 3 or (len(parts) == 3 and not re.fullmatch("[A-Z]", parts[2])):
+        raise ValueError("Enter a floor or two adjacent floors with an optional staircase letter.")
+    a = floor_code(parts[0])
+    b = floor_code(parts[1]) if len(parts) >= 2 else ""
+    if b and abs(floor_number(a) - floor_number(b)) != 1:
+        raise ValueError("A staircase clip must join adjacent floors.")
+    if expected and a != expected:
+        raise ValueError(f"The last part ends on {expected}. Start there or correct the last part.")
+    return dict(floor=a, to_floor=b, staircase=parts[2] if len(parts) == 3 else "", notes=notes.strip())
 
-    def route(text):
-        data, _, notes = text.partition(",")
-        parts = data.upper().split()
-        if not 1 <= len(parts) <= 3 or (len(parts) == 3 and not re.fullmatch("[A-Z]", parts[2])):
-            raise ValueError("Enter a floor, two adjacent floors with an optional staircase letter, or skip.")
-        if parts == ["SKIP"]:
-            return "skip", "", "", notes.strip()
-        a = floor_code(parts[0])
-        b = floor_code(parts[1]) if len(parts) >= 2 else ""
-        if b and abs(floor_number(a) - floor_number(b)) != 1:
-            raise ValueError("A staircase clip must join adjacent floors.")
-        return a, b, parts[2] if len(parts) == 3 else "", notes.strip()
 
-    for row in rows:
+def seconds(text, last):
+    if not text:
+        return None
+    minutes, sep, rest = text.rpartition(":")
+    value = float(rest)
+    if sep:
+        if not minutes.isdecimal() or not 0 <= value < 60:
+            raise ValueError("Use minutes:seconds, such as 1:25.")
+        value += 60 * int(minutes)
+    if not math.isfinite(value) or value - last < 6:
+        raise ValueError("Use elapsed time from the start. Allow at least 6 seconds for each part.")
+    return value
+
+
+def timed_walk(video):
+    print("Enter the floor or staircase for each part. Use elapsed time from the start of the video.")
+    print("Type back to correct the previous answer.")
+    rows = []
+    while True:
+        start, expected = 0, None
+        if rows:
+            last = rows[-1]
+            expected = last["to_floor"] or last["floor"]
+            start = prompt("Next change in m:ss or seconds (Enter to finish)",
+                           parse=lambda t: "back" if t.lower() == "back" else seconds(t, float(last["start_s"])))
+            if start is None:
+                return rows
+            if start == "back":
+                last = rows.pop()
+                start = float(last["start_s"])
+                expected = (rows[-1]["to_floor"] or rows[-1]["floor"]) if rows else None
+        part = prompt(f"At {start:g} seconds",
+                      parse=lambda t: None if rows and t.lower() == "back" else walk_part(t, expected))
+        if part is None:
+            continue
+        rows.append(dict(video=video, start_s=f"{start:g}", **part))
+
+
+def guide_clips(sheet, columns, grouped):
+    print("\nEnter the floor for each clip (0 ground, 1 first, B1 basement) or skip.")
+    print("For stairs enter both floors, e.g. 0 1 for up, 1 0 for down. Add B for a second staircase.")
+    print("For one video spanning several floors, type multi. You will be asked when each part starts.")
+    print("Add optional notes after a comma, e.g. 0, lobby to library and back.\n")
+    for video, group in grouped.items():
+        row = group[0]
         previous = " ".join(filter(None, (row["floor"], row["to_floor"], row["staircase"])))
         if row["notes"]:
             previous += ", " + row["notes"]
-        row["floor"], row["to_floor"], row["staircase"], row["notes"] = prompt(row["video"], previous, route)
+        if len(group) > 1:
+            print("Saved timing:", " | ".join(f"{r['start_s']}s {r['floor']} {r['to_floor']} {r['staircase']}" for r in group))
+            previous = "keep"
+
+        def parse(answer):
+            if answer.lower() == "keep" and len(group) > 1:
+                return group
+            if answer.lower() == "multi":
+                return timed_walk(video)
+            if answer.lower() == "skip":
+                return [dict(video=video, floor="skip")]
+            return [{**row, **walk_part(answer), "start_s": ""}]
+
+        grouped[video] = prompt(video, previous, parse)
         temp = sheet.with_suffix(".tmp")
         with temp.open("w", encoding="utf-8-sig", newline="") as stream:
             writer = csv.DictWriter(stream, columns)
             writer.writeheader()
-            writer.writerows(rows)
+            writer.writerows(r for parts in grouped.values() for r in parts)
         temp.replace(sheet)
 
 
@@ -212,7 +265,7 @@ def stock_walk(source, field, guide=False):
         raise SystemExit(f"No videos directly in {source}")
     field.mkdir(exist_ok=True, parents=True)
     sheet = field / "walk.csv"
-    columns = ["video", "floor", "to_floor", "staircase", "start_marker", "end_marker", "notes"]
+    columns = ["video", "floor", "to_floor", "staircase", "start_marker", "end_marker", "notes", "start_s"]
     if not sheet.exists():
         with sheet.open("x", encoding="utf-8-sig", newline="") as stream:
             writer = csv.DictWriter(stream, columns)
@@ -225,25 +278,34 @@ def stock_walk(source, field, guide=False):
 
     with sheet.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
-        if reader.fieldnames != columns:
+        if reader.fieldnames not in (columns, columns[:-1]):
             raise SystemExit(f"Keep the original columns in {sheet}: {', '.join(columns)}")
-        rows = list(reader)
-    if len(rows) != len(files) or {r["video"] for r in rows} != set(files):
-        raise SystemExit("The video list has changed. Use a fresh field folder or list each source once in walk.csv.")
+        grouped = {}
+        for row in reader:
+            if None in row:
+                raise SystemExit(f"Check the columns in {sheet} at row {reader.line_num}.")
+            grouped.setdefault(row["video"], []).append(row)
+    if set(grouped) != set(files):
+        raise SystemExit("The video list has changed. Use a fresh field folder or update the source list in walk.csv.")
     if guide:
-        guide_clips(sheet, columns, rows)
+        guide_clips(sheet, columns, grouped)
     takes, floors, links, directions = [], set(), {}, set()
+    index = {}
+    rows = (r for group in grouped.values() for r in group)
     for i, row in enumerate(rows, 1):
         src = files[row["video"]]
         if None in row or not (row["floor"] or "").strip():
             raise SystemExit(f"{src.name}: enter a floor or skip in walk.csv.")
         if row["floor"].strip().lower() == "skip":
+            if len(grouped[src.name]) > 1:
+                raise SystemExit(f"{src.name}: skip a whole video, or keep every timed part.")
             continue
         if any(src.with_name(src.stem + suffix).exists() for suffix in ("_meta.json", "_poses.csv", "_marks.csv", "_sections.csv")):
             raise SystemExit(f"{src.name}: --field is for stock clips only. Keep app or timed files with their logs.")
         a = floor_code(row["floor"])
         tag = (row["staircase"] or "").strip().upper()
         name, level, area = f"R{i:02}_{a}_Walk", a, "Walk"
+        b = a
         if (row["to_floor"] or "").strip():
             b = floor_code(row["to_floor"])
             tag = tag or "A"
@@ -259,9 +321,20 @@ def stock_walk(source, field, guide=False):
             if tag:
                 raise SystemExit(f"{src.name}: fill to_floor for stairs, or leave staircase blank.")
             floors.add(a)
-        takes.append(dict(take=name, floor=level, area=area, start_marker=row["start_marker"] or "",
-                          end_marker=row["end_marker"] or "", original_file=src.name, pose_file="",
-                          notes=row["notes"] or "", verdict="keep"))
+        entries = index.setdefault(src, [])
+        start = (row.get("start_s") or "").strip()
+        if entries:
+            if not start or a != entries[-1][2]:
+                raise SystemExit(f"{src.name}: each part needs its start time and must continue from the previous floor.")
+            start = seconds(start, entries[-1][0])
+        elif start and float(start) != 0:
+            raise SystemExit(f"{src.name}: the first part starts at 0 seconds.")
+        else:
+            start = 0
+        entries.append((start, name, b))
+        takes.append(dict(take=name, floor=level, area=area, start_marker=row.get("start_marker") or "",
+                          end_marker=row.get("end_marker") or "", original_file=src.name, pose_file="",
+                          notes=row.get("notes") or "", verdict="keep"))
 
     if not floors or any(a not in floors or b not in floors for a, b, _ in directions):
         raise SystemExit("Include a corridor or room clip on each floor connected by stairs.")
@@ -270,7 +343,7 @@ def stock_walk(source, field, guide=False):
             log(f"Only one direction on stairs {tag} between {a} and {b}. Film the return if possible.")
     videos = field / "videos"
     videos.mkdir(exist_ok=True)
-    targets = {t["take"] + Path(t["original_file"]).suffix: files[t["original_file"]] for t in takes}
+    targets = {parts[0][1] + src.suffix: src for src, parts in index.items()}
     if any(p.name not in targets for p in videos.iterdir() if p.suffix.lower() in VIDEO_EXT):
         raise SystemExit("The route changed. Use a fresh field folder to keep older copies separate.")
     for name, src in targets.items():
@@ -279,7 +352,18 @@ def stock_walk(source, field, guide=False):
             shutil.copy2(src, dst)
         if sha256(src) != sha256(dst):
             raise SystemExit(f"{name}: copy differs from {src.name}. Check the files or use a fresh field folder.")
-        log(f"{src.name} -> {name}: checksum OK")
+        parts = index[src]
+        timing = dst.with_name(dst.stem + "_sections.csv")
+        if len(parts) > 1:
+            temp = timing.with_suffix(".tmp")
+            with temp.open("w", encoding="utf-8", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["start_s", "take"])
+                writer.writerows((f"{start:g}", take) for start, take, _ in parts)
+            temp.replace(timing)
+        elif timing.exists():
+            raise SystemExit(f"{name}: this copy has a previous timing file. Use a fresh field folder.")
+        log(f"{src.name} -> {name}: checksum OK, {len(parts)} part(s)")
     with (field / "capture_log.csv").open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, list(takes[0]))
         writer.writeheader()
@@ -291,6 +375,10 @@ def stock_walk(source, field, guide=False):
                     floor_names=names, place_names={k: [] for k in names}, lengths=[])
         survey.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     if guide:
+        stored = json.loads(survey.read_text(encoding="utf-8-sig"))
+        if (set(stored["floor_names"]) != floors or
+                {(s["between"], s.get("staircase", "A")) for s in stored["stairs"]} != set(links)):
+            raise SystemExit("The floors or staircases changed. Use a fresh field folder for this walk.")
         guide_survey(survey)
         print(f'Next, check all clips with python pipeline/takecheck.py "{videos}" --stock --decode')
     else:

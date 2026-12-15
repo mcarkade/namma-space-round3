@@ -352,6 +352,7 @@ export class Minimap {
     this._drawRoute(ctx, li, (4 * dpr) / scale);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     this._drawPois(ctx, v, dpr, false);
+    this.pinLabels = [];
     if (this.labels) {
       const end = this.routeEnd;
       const active = end && this.pois[li]?.find((p) => p.position.every((x, i) => Math.abs(x - end[i]) < 0.05));

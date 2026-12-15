@@ -87,6 +87,7 @@ export async function loadManifest(id) {
   return {
     id,
     base,
+    gridId: typeof m.gridId === 'string' ? m.gridId : '',
     name: m.name ?? id,
     splat: m.splat,
     splatUrl: `${base}/${m.splat}`,

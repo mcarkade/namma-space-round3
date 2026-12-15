@@ -84,8 +84,9 @@ async function boot() {
     .then((r) => r.ok ? r.json() : [])
     .then((data) => Array.isArray(data) ? data : [])
     .catch(() => []);
-  // Operators keep their existing per-scene draft. Visitor links always open the served list.
-  const storeRequest = optionalList('pois.json').then((list) => new PoiStore(id, list, EDIT ? undefined : () => null));
+  // A fresh reconstruction can reuse the same URL but have different coordinates.
+  const storeRequest = optionalList('pois.json').then((list) =>
+    new PoiStore(id, list, EDIT ? undefined : () => null, manifest.gridId));
   const planRequest = loadPlanFit(manifest);
   const suggestionsRequest = EDIT && optionalList('suggestions.json');
   const namesRequest = EDIT && optionalList('place_names.json');

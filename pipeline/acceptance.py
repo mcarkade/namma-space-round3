@@ -107,6 +107,8 @@ def check(scene, run):
         if proc.returncode or label not in result:
             problems.append(f"{label} check failed: {proc.stderr.strip() or 'see failures in the report'}")
     routes = result.get("routes", {})
+    for door in routes.get("doorsToCheck", []):
+        problems.append(f"Confirm the name and doorway for {door['name']} on {door['floor']} in the editor, then export again.")
     if routes and (routes["reached"] != routes["pairs"] or routes["blockedRoutes"]):
         problems.append("Some routes failed. Inspect routes.failures.")
     if len(floors) > 1 and routes and not routes["crossFloorPairs"]:

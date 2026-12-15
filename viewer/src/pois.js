@@ -59,9 +59,9 @@ export function missingPlaces(roster, places) {
 }
 
 export class PoiStore {
-  constructor(sceneId, shipped, storage = () => globalThis.localStorage) {
+  constructor(sceneId, shipped, storage = () => globalThis.localStorage, gridId = '') {
     this.sceneId = sceneId;
-    this.key = `namma-space:pois:${sceneId}`;
+    this.key = `namma-space:pois:${sceneId}${gridId ? ':' + gridId : ''}`;
     this.shipped = new Map(shipped.filter(validPoi).map((p) => [p.id, p]));
     this.edits = new Map();
     this.storage = storage;
@@ -183,6 +183,7 @@ function wordScore(query, word) {
 
 export function searchPois(list, query, floors, from) {
   const q = normalize(query);
+  const joined = q.replaceAll(' ', '');
   const tokens = words(q);
   const matches = [];
   for (const poi of list) {
@@ -191,10 +192,10 @@ export function searchPois(list, query, floors, from) {
     const fields = [poi.name, ...poi.aliases, poi.category, floor].map(normalize);
     let score = Infinity;
     if (!q) score = 0;
-    else if (fields[0] === q) score = 0;
+    else if (fields[0] === q || fields[0].replaceAll(' ', '') === joined) score = 0;
     else if (fields.includes(q)) score = 1;
     else if (fields.some((f) => f.startsWith(q))) score = 2;
-    else if (fields.some((f) => f.includes(q))) score = 3;
+    else if (fields.some((f) => f.includes(q) || f.replaceAll(' ', '').includes(joined))) score = 3;
     else if (tokens.length) {
       const candidates = fields.flatMap(words);
       score = 4 + tokens.reduce((sum, token) => sum + Math.min(...candidates.map((w) => wordScore(token, w))), 0);

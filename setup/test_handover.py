@@ -8,7 +8,7 @@ import tempfile
 import unittest
 import zipfile
 
-from prepare_venue import prepare
+from prepare_venue import prepare, review_stairs
 
 
 class Handover(unittest.TestCase):
@@ -115,6 +115,29 @@ echo '[{"id":"venue"}]' > "$ROOT/output/work/venue/stage/public/scenes/index.jso
         field["people_present"] = "false"
         with self.assertRaisesRegex(ValueError, "people_present"):
             validate(field, floors, packing=True)
+
+    def test_same_stair_direction_cannot_silently_reach_the_operator(self):
+        field = self.root / "field"
+        (field / "videos").mkdir(parents=True)
+        (field / "measurements.json").write_text("{}")
+        for name in ("R04_Stairs_GF-FF.mp4", "R07_StairsA_GF-1F.mov"):
+            (field / "videos" / name).touch()
+        with self.assertRaisesRegex(ValueError, "same stair direction"):
+            prepare(self.root / "code.zip", field, self.root / "venue.zip")
+
+    def test_missing_return_is_reported_for_the_right_staircase(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        survey = {"floor_names": {"B1": "Basement", "GF": "Lobby"},
+                  "stairs": [{"between": "B1-GF", "staircase": tag} for tag in "AB"]}
+        clips = {"stairs0-1": "R01", "stairs1-0": "R02", "stairsB0-1": "R03"}
+        with redirect_stdout(StringIO()) as messages:
+            review_stairs(survey, {"floor0", "floor1"}, clips)
+        self.assertIn("Stairs B between Basement and Lobby: missing the descent", messages.getvalue())
+        self.assertNotIn("Stairs A", messages.getvalue())
+        with self.assertRaisesRegex(ValueError, "corridor or room"):
+            review_stairs(survey, {"floor0"}, clips)
 
     def test_default_and_check(self):
         args = self.launch()
