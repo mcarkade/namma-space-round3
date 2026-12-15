@@ -1,4 +1,4 @@
-"""Stop a map in which a camera path jumps: the sign of a stretch of the walk placed on the wrong place.
+"""Flag camera jumps that suggest a stretch of the walk was mapped in the wrong place.
 
 A corridor that looks the same from both ends can be mapped with the walk back laid over the walk out.
 Every floor can still have the right height and every stretch can be smooth, so only the joins show it.
@@ -116,7 +116,7 @@ def main():
         log(f"{p['video']}: {p['kind']} of {p['metres']} m from {p['from_s']} s to {p['to_s']} s")
     write_json(args.out, {"videos": videos, "removed_frames": dropped, "problems": found})
     if found:
-        log("The camera path jumps, so part of the walk is placed wrongly. Not training on this map.")
+        log("Camera path check failed. Inspect the turns listed above for misplaced footage.")
         sys.exit(FOLDED)
     log(f"Camera paths of {videos} videos have no jumps")
 

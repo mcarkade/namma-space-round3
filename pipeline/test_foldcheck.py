@@ -67,6 +67,22 @@ def test_walking_on_through_a_long_gap_passes():
     assert problems(t[k], pos[k], look[k]) == []
 
 
+def test_tour_does_not_fill_a_jump_or_smooth_across_it():
+    from types import SimpleNamespace
+    from export import take_path
+
+    def image(x, heading):
+        pose = SimpleNamespace(rotation=SimpleNamespace(matrix=lambda: np.diag([1., 1., heading])))
+        return SimpleNamespace(projection_center=lambda: [x, 1.45, 0.], cam_from_world=lambda: pose)
+
+    before = [image(x, 1) for x in np.arange(0., 2., .1)]
+    after = [image(x, -1) for x in np.arange(47., 45., -.1)]
+    path = take_path(before + after, .1, .5)
+    assert path == take_path(before, .1, .5) + take_path(after, .1, .5)
+    assert len(path) > 20 and all(x < 2 or x > 45 for x, *_ in path)
+    assert take_path([image(-10., 1)] + before, .1, .5) == take_path(before, .1, .5)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

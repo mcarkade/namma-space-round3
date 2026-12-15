@@ -253,7 +253,7 @@ def main():
             log(f"{p['video']}: from {p['from_s']} s to {p['to_s']} s the map moves {p['metres']} m differently "
                 f"from the phone (which walked {p['phone_walked_m']} m)")
     if report["problems"]:
-        log("The map disagrees with the phone's own tracking. Not training on this map.")
+        log("Camera path check failed. The map disagrees with the phone's tracking.")
         sys.exit(DISAGREE)
     log(f"Phone paths checked: {sum(e['checked'] for e in report['takes'])} of {len(report['takes'])}")
 

@@ -84,7 +84,7 @@ def configure_resume(args, videos, width, survey):
         "sfm": [args.people, stamps, os.environ.get("NAMMA_COLMAP_CPU") == "1", args.map_every, args.train_max],
         "align": {k: survey.get(k) for k in ("floor_names", "camera_height_cm", "stairs")},
         "train": [args.steps, args.cap_max, args.data_factor, args.patch_size, args.grid],
-        "export": [args.id, args.name],
+        "export": [args.id, args.name, 2],  # v2 splits the filmed path at camera jumps
     }
     redo = [s for s in (args.redo, saved.get("redo")) if s]
     redo.extend(s for s, v in args.settings.items() if s in previous and previous[s] != v)
@@ -143,8 +143,7 @@ def check_survey(ap, args):
 
 
 def check_paths(w, scene, frames_json, publish_anyway=False, failures=None):
-    """Stop before training if a camera path jumps or disagrees with the phone's tracking, or if the two
-    takes of a staircase were placed apart."""
+    """Flag jumps, phone tracking disagreements and staircases placed twice for the retry decision."""
     failed = [] if failures is None else failures
     for report in PATH_REPORTS.values():
         (w / report).unlink(missing_ok=True)
@@ -818,6 +817,19 @@ def fmt(t):
     return f"{int(t // 60)}:{t % 60:04.1f}"
 
 
+def path_details(work):
+    """Report only the selected map, including when a better earlier attempt was restored."""
+    path = work / PATH_REPORTS["foldcheck"]
+    if not path.is_file():
+        return []
+    try:
+        return [f"{p['video']} {fmt(p['from_s'])}-{fmt(p['to_s'])}: "
+                f"mapped positions are {p['metres']} m apart ({p['kind']}). Check this stretch against the video."
+                for p in read_json(path)["problems"]]
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return ["Could not read camera jump times. Check pipeline.log."]
+
+
 def spans(names, by_name):
     """Frame names -> [clip, start, end] stretches, splitting where frames are more than 3 s apart."""
     out, cur = [], None
@@ -1157,6 +1169,7 @@ def main():
         path_problem = MAP_REJECTED[mapped["exit"]]
     if path_problem:
         rejected.append(f"{path_problem}. {source}")
+        rejected.extend(path_details(w))
     if spread := read_json(scene / "scale.json").get("floors_disagree_pct"):
         rejected.append(f"the floors came out at different sizes (camera heights differ by {spread}%). {source}")
     scores = read_json(train / "metrics.json")["storeys"]
@@ -1193,10 +1206,10 @@ def main():
     write_json(w / "report.json", report)
     for f, r in report["walkcheck"].items():
         log(f"walkcheck {f}: walker reaches {r['walker_reach_m2']} m2 of {r['walkable_m2']} m2 walkable")
-    for p in rejected:
-        log(f"! {p}")
     log(f"Report: {w / 'report.json'}")
     if rejected and not args.publish_anyway:
+        for p in rejected:
+            log(f"! {p}")
         log(f"Not published: the scene failed the checks above. It is in {staged}; --publish-anyway publishes it.")
         raise SystemExit(7)
     published = REPO / "viewer" / "public" / "scenes" / args.id
@@ -1214,6 +1227,12 @@ def main():
         write_json(w / "report.json", report)
     except OSError as exc:
         log(f"! Could not update report.json: {exc}")
+    if report["problems"]:
+        log("Exported with warnings. Review these before using the scene:")
+        for p in report["problems"]:
+            log(f"! {p}")
+    else:
+        log("Exported without warnings. Verify the entrances and routes in the viewer.")
     log(f"Done in {(time.time() - t0) / 60:.0f} min. Open the viewer with ?scene={args.id}")
 
 if __name__ == "__main__":

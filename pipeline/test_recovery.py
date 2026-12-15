@@ -107,6 +107,24 @@ class Recovery(unittest.TestCase):
         self.assertFalse(read_json(self.w / "report.json")["published"])
         self.assertNotIn("train", self.calls)
 
+    def test_kept_map_reports_the_actual_jump_and_a_clean_retry_clears_it(self):
+        command = self.command
+
+        def folded(cmd, logfile):
+            command(cmd, logfile)
+            if Path(cmd[1]).stem == "foldcheck":
+                jump = dict(video=self.video.name, kind="jump", from_s=128.8, to_s=128.9, metres=45.14)
+                write_json(self.w / "path_check.json", {"problems": [jump]})
+                raise SystemExit(4)
+
+        with patch.object(self, "command", folded):
+            report = self.build("--publish-anyway", "--map-tries", "1")
+        self.assertTrue(report["published"])
+        self.assertTrue(any("R01_GF_Lab.mp4" in p and "2:08.8" in p and "45.14 m" in p
+                            for p in report["problems"]), report["problems"])
+        clean = self.build("--publish-anyway", "--redo", "sfm")
+        self.assertFalse(any("45.14 m" in p for p in clean["problems"]))
+
     def test_changed_inputs_override_later_redo(self):
         self.build("--publish-anyway")
         self.calls.clear()

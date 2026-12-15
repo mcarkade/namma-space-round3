@@ -1,4 +1,4 @@
-"""Stop a map in which one staircase was built twice: the walk up and the walk down placed side by side.
+"""Flag a staircase built twice, with the ascent and descent placed side by side.
 
 Every camera path can be smooth and every floor at the right height while the two takes of a staircase sit
 a metre apart. The walkable map then finds flat floor where the first steps should be, and nobody can climb.
@@ -164,7 +164,7 @@ def main():
     for j in joins:
         log(describe(j))
     if any(j["result"] == "apart" for j in joins):
-        log("A staircase is built twice. Not training on this map.")
+        log("Stair check failed. The ascent and descent appear in different places.")
         sys.exit(DOUBLED)
     if not joins:
         log("No staircase was filmed in both directions; nothing to compare")

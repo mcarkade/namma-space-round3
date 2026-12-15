@@ -56,6 +56,17 @@ def tour(scene, step=0.1, turn=0.5):
 def take_path(ims, step, turn):
     pos = np.array([im.projection_center() for im in ims])
     fwd = np.array([im.cam_from_world().rotation.matrix()[2] for im in ims])   # camera +Z in the world
+    # Split before smoothing. Otherwise one missing turn becomes a long, apparently filmed walk.
+    gaps = np.linalg.norm(np.diff(pos[:, [0, 2]], axis=0), axis=1) > 1.0
+    edges = np.r_[0, np.flatnonzero(gaps) + 1, len(pos)]
+    path = []
+    for a, b in zip(edges, edges[1:]):
+        if b - a > 1:
+            path.extend(resample(pos[a:b], fwd[a:b], step, turn))
+    return path
+
+
+def resample(pos, fwd, step, turn):
     # Positions only lightly smoothed: heavier smoothing cuts the corners of doorways and turns, and the
     # walker following it in the viewer jams on the walls. The view direction is smoothed more, so turns stay calm.
     pos = ndimage.gaussian_filter1d(pos, 2, axis=0, mode="nearest")

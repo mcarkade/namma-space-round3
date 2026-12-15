@@ -166,4 +166,5 @@ if ! mv "$SITE" "$OUT/site"; then
   if [ -d "$OUT/site.previous" ]; then mv "$OUT/site.previous" "$OUT/site"; fi
   die "could not publish output/site"
 fi
-say "Scene ready: output/site (bash namma.sh --serve, then open /?scene=$ID). Report: output/work/$ID/report.json"
+say "Saved output/site. Review output/work/$ID/report.json before use."
+say "Inspect the scene: bash namma.sh --serve, then open /?scene=$ID."
