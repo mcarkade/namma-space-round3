@@ -18,7 +18,19 @@ export function canWalkLastStep(nav, pos, end, { radius = 1, measured } = {}) {
   return ground !== null && reaches(nav, { ...measured, y: ground }, end);
 }
 
-/** Opposite doors can be less than a metre apart. Compare the measured position before AR snaps it to a path. */
+/** A viewpoint and a walking arrival must agree on which side of the corridor the visitor is on. */
+export function closestToPlace(at, [x, , z], floor, places, margin = 0) {
+  const limit = Math.hypot(at.x - x, at.z - z) - margin + 1e-8;
+  for (const place of places) {
+    if (place.floor !== floor) continue;
+    const [px, , pz] = place.position;
+    if (px === x && pz === z) continue;
+    if (Math.hypot(at.x - px, at.z - pz) <= limit) return false;
+  }
+  return true;
+}
+
+/** Compare the measured position before AR snaps it to a path. */
 export function hasArrived(nav, pos, end, { floor, places = [], measured, wasHere = false } = {}) {
   const margin = wasHere ? 0.12 : 0; // Keep an AR arrival through small tracking fluctuations.
   const [x, y, z] = end;
@@ -27,13 +39,7 @@ export function hasArrived(nav, pos, end, { floor, places = [], measured, wasHer
   const dy = (at.y ?? pos.y) - y;
   if (measured && Math.max(Math.abs(dy), Math.abs(pos.y - y)) > FLOOR_TOLERANCE) return false;
   if (Math.hypot(distance, dy) > 1 + margin || !canWalkLastStep(nav, pos, end, { radius: 1 + margin, measured })) return false;
-  for (const place of places) {
-    if (place.floor !== floor) continue;
-    const [px, , pz] = place.position;
-    if (px === x && pz === z) continue;
-    if (Math.hypot(at.x - px, at.z - pz) <= distance - margin + 1e-8) return false;
-  }
-  return true;
+  return closestToPlace(at, end, floor, places, margin);
 }
 
 /** Where `pos` is along the route: squared distance to it, metres from the start, and the segment index. */

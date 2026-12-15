@@ -115,6 +115,7 @@ export class Minimap {
     this.bigView = null; // makeView() result, for click mapping
     this.axis = undefined; // angle of the building's long axis, found on first use
     this.labels = true; // place names beside the map pins
+    this.pickingLocation = false;
     this.planImages = new Map();
     this.showPlan = true;
     this.lastKey = '';
@@ -432,7 +433,7 @@ export class Minimap {
 
   pickPoi(e, small = false) {
     const view = small ? this.smallView : this.bigView;
-    if (!view) return null;
+    if (!view || this.pickingLocation) return null;
     const canvas = small ? this.els.small : this.els.big;
     const rect = canvas.getBoundingClientRect();
     const px = (e.clientX - rect.left) * canvas.width / rect.width;

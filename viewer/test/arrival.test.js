@@ -7,6 +7,7 @@ import { NavGrid, NOT_WALKABLE } from '../src/nav.js';
 import { canWalkLastStep, cumulative, hasArrived } from '../src/path.js';
 import { Player } from '../src/player.js';
 import { Router } from '../src/route.js';
+import { Wayfinding } from '../src/wayfinding.js';
 
 const floors = [{ name: 'First floor', y: 0 }, { name: 'Second floor', y: 3 }];
 function twoFloors() {
@@ -20,6 +21,16 @@ const door = { name: 'Room 168', floor: 0, position: [2, 0, 2] };
 const opposite = { name: 'Room 169', floor: 0, position: [2, 0, 1.4] };
 const above = { name: 'Room 269', floor: 1, position: [2, 3, 1.8] };
 const places = [door, opposite, above];
+
+test('Go there cannot start inside the opposite entrance’s arrival area', () => {
+  const player = new Player({ nav, eyeHeight: 1.4, spawn: { position: opposite.position, yaw: 0 } });
+  const way = { player, nav, floors, placed: places, minimap: { currentLevel: () => 0 }, clear() {} };
+  for (const [target, other] of [[door, opposite], [opposite, door]]) {
+    assert.ok(Wayfinding.prototype.jump.call(way, target));
+    assert.equal(hasArrived(nav, player.pos, target.position, { floor: 0, places }), true);
+    assert.equal(hasArrived(nav, player.pos, other.position, { floor: 0, places }), false);
+  }
+});
 
 test('arrival requires the intended side of the corridor and ignores places on other floors', () => {
   const at = (z) => hasArrived(nav, { x: 2, y: 0, z }, door.position, { floor: 0, places });

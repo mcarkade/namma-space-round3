@@ -4,7 +4,7 @@ import { Router } from './route.js';
 import { liftPairs, onFloor, sceneTransfer } from './transfers.js';
 import { WALK_SPEED } from './player.js';
 import { metres } from './navigation-ui.js';
-import { hasArrived, routeProgress, nextCue, pointAt } from './path.js';
+import { closestToPlace, hasArrived, routeProgress, nextCue, pointAt } from './path.js';
 import { $, toast } from './ui.js';
 
 const PIN_DISTANCE = 25;
@@ -297,6 +297,7 @@ export class Wayfinding {
         const angle = preferred + turn * Math.PI / 4;
         const p = nav.place(x + Math.cos(angle) * distance, z + Math.sin(angle) * distance, floorY, 0.15);
         if (!p || this.minimap.currentLevel(p.y) !== poi.floor) continue;
+        if (!closestToPlace(p, poi.position, poi.floor, this.placed)) continue;
         if (at !== null) {
           const near = nav.move(x, at, z, p.x - x, p.z - z);
           if (near.y !== p.y || Math.hypot(near.x - p.x, near.z - p.z) > 0.025) continue;

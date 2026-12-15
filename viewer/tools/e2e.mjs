@@ -752,6 +752,11 @@ await page.context().close();
   await t.click('#poi-missing button');
   check(await t.inputValue('#poi-name') === 'Help desk' && await t.isDisabled('#poi-floors button:first-child'),
     'choosing a missing survey name sets and locks its requested floor');
+  await t.mouse.click(...await mapPoint(3.27, 2.2));
+  check((await t.innerText('#poi-location')).includes('First floor') && await t.inputValue('#poi-name') === 'Help desk',
+    'an existing pin cannot intercept placement of a nearby survey name');
+  await t.click('#poi-cancel');
+  await t.click('#poi-missing button');
   await t.mouse.click(...await mapPoint(4.8, 2.2));
   await t.fill('#poi-aliases', 'Information, स्वागत');
   await t.click('#place-close');

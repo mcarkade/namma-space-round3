@@ -163,9 +163,11 @@ export class PlaceEditor {
     }
     const pin = this.preview ?? this.draft;
     const others = this.way.placed.filter((p) => p.id !== pin?.id);
+    // An existing label can cover the opposite door. Keep its dot as a reference while placing a name.
+    this.map.pickingLocation = Boolean(pin && !pin.position);
     this.map.setPois(pin?.position ? [pin, ...others] : others);
     this.map.drawBig(this.way.player, this.floor);
-    this.labels = drawLabels(this.map, pin, this.suggestion);
+    this.labels = this.map.pickingLocation ? [] : drawLabels(this.map, pin, this.suggestion);
   }
 
   drawRuler() {
