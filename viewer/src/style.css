@@ -264,7 +264,11 @@ body.no-labels #poi-pins { visibility: hidden; }
 .poi-pin:hover { background: rgba(36, 42, 52, 0.75); }
 button.poi-pin { touch-action: manipulation; }
 @media (pointer: coarse) { button.poi-pin { min-height: 28px; } }
-.poi-pin.notice { --dot: #f0a24a; color: #ffd8a6; border-color: rgba(240, 162, 74, 0.45); pointer-events: none; }
+.poi-pin > span { overflow: hidden; text-overflow: ellipsis; }
+.poi-pin.notice {
+  --dot: #f0a24a; color: #ffd8a6; border-color: rgba(240, 162, 74, 0.45); pointer-events: none;
+  white-space: normal; text-wrap: balance; overflow-wrap: anywhere; border-radius: 12px;
+}
 #poi-aim { position: absolute; top: 50%; left: 50%; }
 #poi-aim span { display: block; width: 6px; height: 6px; transform: translate(-50%, -50%); border: 1px solid #f6f8fc; border-radius: 50%; background: rgba(15, 24, 41, 0.6); }
 #poi-aim output:not(:empty) { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); padding: 3px 10px; border-radius: 999px; font-size: 12px; white-space: nowrap; }

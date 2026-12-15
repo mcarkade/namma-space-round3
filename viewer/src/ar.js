@@ -361,6 +361,7 @@ export class ArNavigation {
     }
     if (this.lost !== wasLost) {
       this.arrived = false;
+      if (this.lost && this.phase === 'guide') $('ar-step').hidden = true;
       this.updateVisibility();
     }
     this.updateHit(frame);
@@ -401,6 +402,7 @@ export class ArNavigation {
     const look = $('ar-look');
     if (look.textContent !== text) look.textContent = text;
     look.hidden = !text;
+    return Boolean(text);
   }
 
   /** The floor point under the ring: an upward-facing hit at least 40 cm below the phone. */
@@ -440,7 +442,7 @@ export class ArNavigation {
       this.checkButton.hidden = !this.places.some((p) => this.canCheck(p));
     }
     const floor = nearestFloorIndex(this.floors, foot);
-    $('ar-floor').textContent = this.way.floorName(floor);
+    $('ar-floor').textContent = level === null && this.floors.length > 1 ? 'Between floors' : this.way.floorName(floor);
 
     const route = this.route;
     const progress = route ? routeProgress(route.points, pos) : null;
@@ -505,14 +507,18 @@ export class ArNavigation {
       c.position.set(x, y + 0.02, z);
       c.rotation.y = Math.atan2(-(b[0] - a[0]), -(b[2] - a[2]));
     }
-    this.showLook(pointAt(route.points, Math.min(end, progress.along + LOOK), along));
+    const facingAway = this.showLook(pointAt(route.points, Math.min(end, progress.along + LOOK), along));
     const detail = `${metres(remaining)} · about ${walkTime(remaining)}`;
     const cue = nextCue(route.points, progress.along, (y) => this.floorOf(y), 25, along);
     const here = level ?? floor;
-    const text = cue.kind === 'floor'
-      ? `Stairs ${this.floors[cue.to].y > this.floors[here].y ? 'up' : 'down'} to ${this.way.floorName(cue.to)}${cue.in < 1.5 ? '' : ` in ${metres(cue.in)}`}`
-      : cue.kind === 'straight' ? `Straight on${cue.in > 1 ? ` for ${metres(cue.in)}` : ''}`
+    // First face the route. The next bend is relative to the route, not the phone.
+    let text = '';
+    if (cue.kind === 'floor') {
+      text = `Stairs ${this.floors[cue.to].y > this.floors[here].y ? 'up' : 'down'} to ${this.way.floorName(cue.to)}${cue.in < 1.5 ? '' : ` in ${metres(cue.in)}`}`;
+    } else if (!facingAway) {
+      text = cue.kind === 'straight' ? `Straight on${cue.in > 1 ? ` for ${metres(cue.in)}` : ''}`
         : `Turn ${cue.kind} ${cue.in < 1.5 ? 'now' : `in ${metres(cue.in)}`}`;
+    }
     if ($('ar-detail').textContent !== detail) $('ar-detail').textContent = detail;
     if ($('ar-cue').textContent !== text) $('ar-cue').textContent = text;
   }

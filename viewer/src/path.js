@@ -86,6 +86,7 @@ export function pointAt(points, s, along = cumulative(points)) {
 
 const TURN = 35 * Math.PI / 180; // a bend sharper than this is announced as a turn
 const SHORT = 0.25;              // m; shorter level pieces (stair nosings, grid steps) don't set a heading
+const DOOR_TURN = Math.PI / 3;   // ignore the shallow diagonal joining a door to the corridor
 
 /**
  * The next announcement from `s` metres along the route, within `range` metres:
@@ -118,7 +119,10 @@ export function nextCue(points, s, floorOf, range = 25, along = cumulative(point
     if (heading) {
       const cross = heading[1] * h[0] - heading[0] * h[1];
       const dot = heading[0] * h[0] + heading[1] * h[1];
-      if (Math.atan2(Math.abs(cross), dot) > TURN) return { kind: cross > 0 ? 'left' : 'right', in: at };
+      const nearEndpoint = Math.min(along[i - 1], end - along[i - 1]) < 1;
+      if (Math.atan2(Math.abs(cross), dot) > (nearEndpoint ? DOOR_TURN : TURN)) {
+        return { kind: cross > 0 ? 'left' : 'right', in: at };
+      }
     }
     heading = h;
   }

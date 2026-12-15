@@ -121,7 +121,7 @@ It opens the camera and draws the route as chevrons on the real floor, a few met
    from the map by more than 12% or their height difference is off by more than 40 cm.
 3. Walk. The card shows the floor, the next turn or stairs, the distance and the walking time. The route is
    planned again when you are more than 1.2 m off it. When the route is out of view, a hint at the top says
-   whether it is to your left, to your right or behind you. If drift puts the phone inside a wall on the map,
+   whether it is to your left, to your right or behind you. Face the route to see the next turn. If drift puts the phone inside a wall on the map,
    the route starts from a walkable spot within 1 m. If tracking drops, stop and point at the floor. Directions
    hide until tracking returns. Arrival requires a clear last step within 1 m on the destination floor.
    For nearby doors, the phone compares distances to the pins using your position before the map adjustment.

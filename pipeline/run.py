@@ -261,9 +261,21 @@ def acceptance_problems(walk, checks):
     return problems
 
 
-def publish(staged, out, scene_id, name):
-    """Copy the checked scene into the viewer. Files the export does not make (pois.json) stay."""
+def publish(staged, out, scene_id, name, work):
+    """Keep authored places only when the scene still uses their coordinate system."""
     out.mkdir(parents=True, exist_ok=True)
+    previous = None
+    placed = [out / f for f in ("pois.json", "plan_fit.json") if (out / f).is_file()]
+    if placed:
+        old_manifest = out / "manifest.json"
+        old_grid = read_json(old_manifest).get("gridId") if map_json_ok(old_manifest) else None
+        new_grid = read_json(staged / "manifest.json").get("gridId")
+        if new_grid and old_grid != new_grid:
+            previous = work / f"previous-places-{time.time_ns()}"
+            previous.mkdir(parents=True)
+            for file in placed:
+                shutil.move(file, previous / file.name)
+            log(f"Walkable map changed. Saved previous places in {previous}. Review the new entrances.")
     for f in staged.iterdir():
         if f.is_file() and f.name != "suggestions.json":
             shutil.copyfile(f, out / f.name)
@@ -275,6 +287,7 @@ def publish(staged, out, scene_id, name):
     index = read_json(index_path) if index_path.exists() else []
     write_json(index_path, [{"id": scene_id, "name": name}] + [s for s in index if s["id"] != scene_id])
     log(f"Published to {out}")
+    return previous
 
 
 def place_from_plan(scene, plan, measurements, mark_anchors=None):
@@ -1144,7 +1157,9 @@ def main():
         log(f"Not published: the scene failed the checks above. It is in {staged}; --publish-anyway publishes it.")
         raise SystemExit(7)
     published = REPO / "viewer" / "public" / "scenes" / args.id
-    publish(staged, published, args.id, args.name or args.id)
+    previous = publish(staged, published, args.id, args.name or args.id, w)
+    if previous:
+        report["problems"].append(f"The walkable map changed. Old places are in {previous.name}. Check the new entrances.")
     write_json(staged.parent / "index.json", [{"id": args.id, "name": args.name or args.id}])
     report["published"] = True
     report["markers"], survey_problems = survey_places(args, w, scene, published)

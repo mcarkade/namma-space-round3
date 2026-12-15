@@ -197,7 +197,9 @@ export class Wayfinding {
       button.type = 'button';
       button.className = 'poi-pin';
       button.dataset.category = poi.category;
-      button.textContent = poi.name;
+      const name = document.createElement('span');
+      name.textContent = poi.name;
+      button.append(name);
       button.title = poi.name;
       button.hidden = true;
       button.addEventListener('click', () => this.onPin(poi));
@@ -261,13 +263,18 @@ export class Wayfinding {
       button.hidden = p.z < -1 || p.z > 1 || Math.abs(p.x) > 0.96 || Math.abs(p.y) > 0.94;
       if (button.hidden) continue;
       const px = (p.x + 1) * innerWidth * 0.5, py = (1 - p.y) * innerHeight * 0.5;
-      const w = (pin.width ||= button.offsetWidth || 8 * poi.name.length + 24);
+      if (pin.viewport !== innerWidth) {
+        pin.viewport = innerWidth;
+        pin.width = button.offsetWidth || 8 * poi.name.length + 24;
+        pin.height = Math.max(LABEL_HEIGHT, button.offsetHeight);
+      }
+      const { width: w, height: h } = pin;
       if (px < w / 2 + 4 || px > innerWidth - w / 2 - 4 ||
-          shown.some((s) => Math.abs(s.px - px) < (s.w + w) / 2 && Math.abs(s.py - py) < LABEL_HEIGHT)) {
+          shown.some((s) => Math.abs(s.px - px) < (s.w + w) / 2 && Math.abs(s.py - py) < (s.h + h) / 2)) {
         button.hidden = true;
         continue;
       }
-      shown.push({ px, py, w });
+      shown.push({ px, py, w, h });
       button.style.translate = `${Math.round(px)}px ${Math.round(py)}px`;
       const d2 = (px - innerWidth * 0.5) ** 2 + (py - innerHeight * 0.5) ** 2;
       if (d2 < bestDot && !pin.notice) {

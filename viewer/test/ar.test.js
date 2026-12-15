@@ -74,6 +74,13 @@ test('turn cues: facing -Z, a bend to +X is a right turn and to -X a left turn',
   assert.deepEqual(nextCue([[0, 0, 0], [0, 0, -4], [3, 0, -4]], 4.5, floorOf), { kind: 'straight', in: 2.5 });
 });
 
+test('a short diagonal off a door is not a turn, but a nearby corner still is', () => {
+  const route = [[15, 0, -0.1], [14.6, 0, 0.3], [8.6, 0, 0.2], [8, 0, -0.2]];
+  assert.equal(nextCue(route, 0, () => 0).kind, 'straight');
+  assert.equal(nextCue(route.toReversed(), 0, () => 0).kind, 'straight');
+  assert.deepEqual(nextCue([[0, 0, 0], [0, 0, -0.5], [3, 0, -0.5]], 0, () => 0), { kind: 'right', in: 0.5 });
+});
+
 test('a cross-floor route announces the stairs before the bends of the landing', () => {
   const walk = [[0, 0, 0], [0, 0, -3], [0, 1.5, -5], [2, 1.5, -5], [2, 3, -3]];
   const level = (y) => y === 0 ? 0 : y === 3 ? 1 : null;

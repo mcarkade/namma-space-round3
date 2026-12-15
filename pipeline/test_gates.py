@@ -56,20 +56,29 @@ def main():
     assert R.lighter(["--steps", 30000, "--cap-max", 1500000, "--data-factor", 1, "--grid"]) == \
         ["--steps", 30000, "--cap-max", 750000, "--data-factor", 2, "--grid"]
 
-    # Publishing replaces the export's files, drops storeys that no longer exist and keeps pois.json.
+    # A new render of the same map keeps the reviewed doors.
     root = Path(tempfile.mkdtemp())
     staged, out = root / "stage" / "home", root / "scenes" / "home"
     staged.mkdir(parents=True)
     out.mkdir(parents=True)
-    for name in ("storey1.spz", "manifest.json", "nav.bin"):
+    for folder in (staged, out):
+        (folder / "manifest.json").write_text('{"gridId":"first"}')
+    for name in ("storey1.spz", "nav.bin"):
         (staged / name).write_text("new " + name)
     for name in ("storey1.spz", "storey2.spz", "pois.json"):
         (out / name).write_text("old " + name)
     (out.parent / "index.json").write_text(json.dumps([{"id": "lab", "name": "Lab"}, {"id": "home", "name": "Old"}]))
-    R.publish(staged, out, "home", "Home")
+    assert R.publish(staged, out, "home", "Home", root) is None
     assert sorted(f.name for f in out.iterdir()) == ["manifest.json", "nav.bin", "pois.json", "storey1.spz"]
     assert (out / "storey1.spz").read_text() == "new storey1.spz" and (out / "pois.json").read_text() == "old pois.json"
     assert json.loads((out.parent / "index.json").read_text()) == [{"id": "home", "name": "Home"}, {"id": "lab", "name": "Lab"}]
+    # After rebuilding geometry under the same name, old pins and plan coordinates are recoverable but offline.
+    (out / "plan_fit.json").write_text("old plan")
+    (staged / "manifest.json").write_text('{"gridId":"second"}')
+    previous = R.publish(staged, out, "home", "Home", root)
+    assert previous.parent == root and (previous / "pois.json").read_text() == "old pois.json"
+    assert (previous / "plan_fit.json").read_text() == "old plan"
+    assert not (out / "pois.json").exists() and not (out / "plan_fit.json").exists()
     print("gates: all checks passed")
 
 

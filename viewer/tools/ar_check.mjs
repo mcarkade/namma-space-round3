@@ -132,6 +132,17 @@ const results = await page.evaluate(async () => {
     ahead: lookAt(yaw0, [0, -2]), behind: lookAt(yaw0, [0, 2]), left: lookAt(yaw0, [-2, 0]),
     right: lookAt(yaw0, [2, 0]), downAhead: lookAt(down, [0, -2]),
   };
+  // A leftward path followed by a right turn should give one instruction at a time.
+  const [phoneX, phoneY, phoneZ] = ar.viewer;
+  const at = (dx, dz) => toModel(ar.T, [phoneX + dx, phoneY - 1.4, phoneZ + dz]);
+  ar.route = { points: [at(0, 0), at(-3, 0), at(-3, -3)] };
+  ar.along = [0, 3, 6];
+  ar.orientation = yaw0;
+  ar.guide(clock);
+  out.faceFirst = { look: $('ar-look').textContent, cue: $('ar-cue').textContent };
+  ar.orientation = { x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 };
+  ar.guide(clock);
+  out.faceFirst.after = $('ar-cue').textContent;
   ar.orientation = null;
 
   // Drift into a wall cell (beside the stairs): the route starts from the nearest floor the body fits.
@@ -193,6 +204,8 @@ check(r.start.floor === 'Ground floor' && /m · about/.test(r.start.detail) && r
 check(r.windowLoop.lost === false, 'a call without an XR frame leaves tracking as it was', r.windowLoop);
 check(r.look.ahead === '' && r.look.downAhead === '' && /behind/.test(r.look.behind) && /left/.test(r.look.left)
   && /right/.test(r.look.right), 'the hint points out a route behind or beside the view', r.look);
+check(/left/.test(r.faceFirst.look) && !r.faceFirst.cue && /Turn right/.test(r.faceFirst.after),
+  'the visitor faces the path before seeing the next turn', r.faceFirst);
 check(r.wall.points > 1 && !/No walking route/.test(r.wall.detail), 'a phone inside a wall cell still gets a route', r.wall);
 check(r.stairs.cue === 'Stairs up to First floor', 'stairs announced at the entrance without the length of the flight', r.stairs);
 check(r.realign.phase === 'guide' && /moved (4\d|5\d) cm/.test(r.realign.text), 'realign reports the drift it removed', r.realign);
