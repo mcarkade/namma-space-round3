@@ -5,7 +5,7 @@
 import { chromium } from 'playwright';
 
 const base = (process.argv.find((a) => a.startsWith('http')) ?? 'http://127.0.0.1:5173/').replace(/\/?$/, '/');
-const browser = await chromium.launch({ channel: 'chrome', headless: process.argv.includes('--headless') });
+const browser = await chromium.launch({ channel: 'chrome', args: ['--mute-audio'], headless: process.argv.includes('--headless') });
 const page = await browser.newPage({ viewport: { width: 412, height: 915 } });
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
@@ -23,6 +23,12 @@ const results = await page.evaluate(async () => {
   const truth = { yaw: 0.9, t: [1.5, -0.2, -3] };
   const place = (id) => wayfinding.placed.find((p) => p.id === id);
   const ar = new ArNavigation({ wayfinding, onEnd: () => {} });
+  window.showRealign = () => {
+    ar.overlay.hidden = false;
+    ar.setPhase('realign');
+    ar.hit = null;
+    ar.markReady();
+  };
   ar.renderer = ar.createRenderer();
   Object.assign(ar, {
     session: { end() {} }, destination: place('reading-room'), heights: [], T: null, route: null,
@@ -155,7 +161,11 @@ const results = await page.evaluate(async () => {
 
   // Drift: the phone thinks it is 0.5 m off. Realign at the place it suggests near the stairs.
   ar.setPhase('realign');
-  out.suggestRealign = { place: chosen(), text: $('ar-step').textContent };
+  out.suggestRealign = { place: chosen(), title: $('ar-phase').textContent };
+  const paused = $('ar-route').hidden && !ar.routeGroup.visible && ar.checkButton.textContent === 'Back';
+  ar.checkButton.click();
+  out.cancelRealign = paused && ar.phase === 'guide' && ar.routeGroup.visible && ar.T === original.transform;
+  $('ar-realign').click();
   const c = place(chosen()).position;
   const corrected = place(chosen());
   markAt(null, toPhone(truth, [c[0] + 0.5, c[1], c[2]]));
@@ -191,7 +201,8 @@ check(r.suggestHere.place === 'entrance' && r.suggestHere.button === "I'm here",
 check(r.refused.phase === 'here' && /mark again/.test(r.refused.text), 'marks at the wrong spacing are refused', r.refused);
 check(r.suggestPoint.place === 'pillar' && /Pillar, about 6\.\d m away/.test(r.suggestPoint.text) && r.suggestPoint.label === 'Point at',
   'step 2 suggests an exact spot in sight, about 6 m away', r.suggestPoint);
-check(r.suggestRealign.place && r.suggestRealign.place !== 'reading-room' && /Realign/.test(r.suggestRealign.text), 'realign suggests a place on the current floor', r.suggestRealign);
+check(r.suggestRealign.place === 'stair-entrance' && r.suggestRealign.title === 'Realign', 'realign suggests the nearest place on this floor', r.suggestRealign);
+check(r.cancelRealign, 'realign pauses directions and Back restores them without applying a correction', r.cancelRealign);
 check(r.aligned.phase === 'guide' && r.aligned.yawError < 0.02, 'two marks align the phone with the model', r.aligned);
 check(Object.values(r.skip).every(Boolean), 'optional check excludes alignment points and other floors, Back resumes', r.skip);
 check(r.offset.unchanged && /this floor/.test(r.offset.wrongLevel) && /30 cm/.test(r.offset.small) &&
@@ -220,6 +231,20 @@ if (shot) {
   // The overlay as it looks while guiding (over the 3D view here; over the camera on the phone).
   await page.evaluate(() => { document.getElementById('ar').hidden = false; });
   await page.screenshot({ path: shot });
+}
+await page.evaluate(() => window.showRealign());
+for (const [width, height] of [[320, 568], [667, 375]]) {
+  await page.setViewportSize({ width, height });
+  const fits = await page.evaluate(() => {
+    const card = document.getElementById('ar-card');
+    const controls = [...document.querySelectorAll('#ar button, #ar select')].filter(el => el.offsetHeight);
+    return card.scrollHeight === card.clientHeight && controls.length === 5 && controls.every(el => {
+      const b = el.getBoundingClientRect();
+      return b.height >= 44 && b.top >= 0 && b.bottom <= innerHeight && b.left >= 0 && b.right <= innerWidth &&
+        document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2) === el;
+    });
+  });
+  check(fits, 'realign controls fit without scrolling and accept taps', { width, height });
 }
 await browser.close();
 console.log(failed ? `${failed} failed` : 'all AR checks passed');

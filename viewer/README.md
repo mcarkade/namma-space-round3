@@ -129,8 +129,11 @@ It opens the camera and draws the route as chevrons on the real floor, a few met
    the route starts from a walkable spot within 1 m. If tracking drops, stop and point at the floor. Directions
    hide until tracking returns. Arrival requires a clear last step within 1 m on the destination floor.
    For nearby doors, the phone compares distances to the pins using your position before the map adjustment.
-4. If a third independent place is available, **Check** measures horizontal offset there without changing alignment. Over 50 cm, check the mark again or realign. **Back** skips it.
-5. **Realign** corrects a shift. Mark a named floor point on your current level. If the heading is wrong or the
+4. **Check** suggests the nearest independent place on this floor. Confirm the name and aim at its exact floor point.
+   **Mark** shows the horizontal offset for 12 seconds without changing alignment. Record it before correcting.
+   Over 50 cm, check the mark again or realign.
+5. **Realign** corrects a shift. Mark a known floor point on your current level. **Back** cancels a check or correction.
+   If the heading is wrong or the
    mark height is off by more than 40 cm, use **Realign** then **Start over** to repeat both marks.
    **Exit AR** returns to the 3D view.
 

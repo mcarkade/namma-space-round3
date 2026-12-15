@@ -580,7 +580,9 @@ function startAr() {
   // Called inside the tap: the browser opens AR only during the user's gesture.
   arNavigation.start(destination).catch((error) => {
     console.warn('AR did not start:', error);
-    toast('AR could not start on this phone.');
+    toast(error.name === 'NotAllowedError'
+      ? 'Allow camera and AR access in Chrome, then try again.'
+      : 'AR could not start. Check Chrome and Google Play Services for AR.');
     endAr(null);
   });
 }
