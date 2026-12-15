@@ -682,7 +682,8 @@ function updatePlaceControls() {
     $(id).hidden = !places.length;
   }
   $('opt-labels').closest('label').hidden = !places.length && !wayfinding?.pins.length;
-  $('route-ar').hidden = !canOpenAr || !places.some((a) => places.some((b) => alignmentPair(a, b)));
+  $('route-ar-hint').hidden = $('route-ar').hidden =
+    !canOpenAr || !places.some((a) => places.some((b) => alignmentPair(a, b)));
   if (state === 'map') renderMapTabs();
 }
 

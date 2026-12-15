@@ -56,7 +56,7 @@ test('Guide me keeps moving to the requested pin even when two places are only 2
 });
 
 function simulateAr(t, grid, start, destination, pins) {
-  const elements = { 'ar-place': { value: '0', options: pins.map(() => ({})) } };
+  const elements = {};
   globalThis.document = { getElementById: (id) => elements[id] ??= {} };
   t.after(() => { delete globalThis.document; });
   const route = new Router(grid, floors).find(start, destination.position);
@@ -162,9 +162,8 @@ test('Realign refuses a wrong-level hit without altering tracking, then works up
   ar.lastPos = opposite.position;
   ar.setPhase('realign');
   const original = ar.T;
-  const select = elements['ar-place'];
-  assert.equal(select.options[2].disabled, true);
-  select.value = '2';
+  assert.ok(!ar.choices.includes(above));
+  ar.selected = above;
   ar.hit = opposite.position;
   ar.viewerY = 1.4;
   ar.mark();
@@ -174,7 +173,7 @@ test('Realign refuses a wrong-level hit without altering tracking, then works up
   assert.match(elements['ar-step'].textContent, /Start over/);
   ar.lastPos = above.position;
   ar.setPhase('realign');
-  assert.equal(select.options[2].disabled, false);
+  assert.equal(ar.selected, above);
   ar.hit = [2.3, 3, 1.8];
   ar.viewerY = 4.4;
   ar.mark();
@@ -186,17 +185,17 @@ test('Realign refuses a wrong-level hit without altering tracking, then works up
 
 test('Start over upstairs forgets the old floor height and suggests two upstairs marks', (t) => {
   const far = { name: 'Upper landing', floor: 1, position: [5.2, 3, 1.8] };
-  const { ar, elements } = simulateAr(t, nav, opposite.position, door, [...places, far]);
+  const { ar } = simulateAr(t, nav, opposite.position, door, [...places, far]);
   ar.lastPos = above.position;
   ar.floorY = 0;
   ar.setPhase('realign');
   ar.setPhase('here');
-  assert.equal(elements['ar-place'].value, '2');
+  assert.equal(ar.selected, above);
   ar.viewer = [2, 4.4, 1.8];
   ar.viewerY = 4.4;
   ar.mark();
   assert.equal(ar.phase, 'point');
-  assert.equal(elements['ar-place'].value, '3');
+  assert.equal(ar.selected, far);
   ar.hit = far.position;
   ar.mark();
   assert.equal(ar.phase, 'guide');
