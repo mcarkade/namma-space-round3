@@ -89,6 +89,11 @@ export class PlaceEditor {
       this.map.resetZoom();
       this.draw();
     });
+    $('poi-measure').addEventListener('click', () => {
+      this.ruler = this.ruler ? null : [];
+      this.setFloor(this.floor);
+      this.draw();
+    });
     for (const [id, k] of [['poi-zoom-in', 1.6], ['poi-zoom-out', 1 / 1.6], ['poi-fit', 0]]) {
       $(id).addEventListener('click', () => {
         const r = $('poi-map').getBoundingClientRect();
@@ -122,8 +127,14 @@ export class PlaceEditor {
 
   setFloor(level) {
     if (!this.way.floors[level]) level = this.floor;
-    if (level !== this.floor) this.map.resetZoom();
+    if (level !== this.floor) {
+      this.map.resetZoom();
+      this.ruler = null;
+    }
     this.floor = level;
+    $('poi-measure').setAttribute('aria-pressed', String(Boolean(this.ruler)));
+    $('poi-measure').textContent = this.ruler ? 'Done' : 'Measure';
+    $('poi-map').classList.toggle('measuring', Boolean(this.ruler));
     for (const [i, tab] of [...$('poi-floors').children].entries()) {
       tab.setAttribute('aria-pressed', String(i === level));
       tab.disabled = this.requiredFloor != null && i !== this.requiredFloor;
@@ -143,11 +154,52 @@ export class PlaceEditor {
     $('poi-plan-toggle').hidden = !this.map.planImages.has(this.floor);
     $('poi-zoom-out').disabled = $('poi-fit').disabled = this.map.zoom === 1;
     $('poi-zoom-in').disabled = this.map.zoom === 8;
+    if (this.ruler) {
+      this.map.setPois([]);
+      this.labels = [];
+      this.map.drawBig(this.way.player, this.floor);
+      this.drawRuler();
+      return;
+    }
     const pin = this.preview ?? this.draft;
     const others = this.way.placed.filter((p) => p.id !== pin?.id);
     this.map.setPois(pin?.position ? [pin, ...others] : others);
     this.map.drawBig(this.way.player, this.floor);
     this.labels = drawLabels(this.map, pin, this.suggestion);
+  }
+
+  drawRuler() {
+    const [a, b] = this.ruler;
+    const help = $('poi-map-help');
+    const text = b ? `${Math.hypot(a[0] - b[0], a[1] - b[1]).toFixed(2)} m across the map. Select a new starting point to repeat.`
+      : a ? 'Select the other end of the measured span.' : 'Select the first endpoint on the map. Zoom in for precision.';
+    if (help.textContent !== text) help.textContent = text;
+    if (!a) return;
+    const { big: ctx, bigView } = this.map;
+    const dpr = ctx.canvas.width / ctx.canvas.clientWidth;
+    const points = this.ruler.map((point) => toScreen(bigView, ...point));
+    ctx.save();
+    ctx.strokeStyle = '#152b38';
+    ctx.fillStyle = '#ffdb77';
+    if (b) {
+      ctx.beginPath();
+      ctx.moveTo(...points[0]);
+      ctx.lineTo(...points[1]);
+      ctx.lineWidth = 5 * dpr;
+      ctx.stroke();
+      ctx.strokeStyle = ctx.fillStyle;
+      ctx.lineWidth = 2 * dpr;
+      ctx.stroke();
+    }
+    ctx.strokeStyle = '#152b38';
+    ctx.lineWidth = 2 * dpr;
+    for (const [x, y] of points) {
+      ctx.beginPath();
+      ctx.arc(x, y, 5 * dpr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   labelAt(e) {
@@ -157,6 +209,12 @@ export class PlaceEditor {
   }
 
   pick(e) {
+    if (this.ruler) {
+      if (this.ruler.length === 2) this.ruler = [];
+      this.ruler.push(this.map.mapPoint(e));
+      this.draw();
+      return;
+    }
     const poi = this.labelAt(e) ?? this.map.pickPoi(e);
     if (poi) {
       if (poi.id !== this.draft?.id && this.canLeave()) this.edit(poi);
@@ -200,6 +258,7 @@ export class PlaceEditor {
 
   edit(poi, { fresh = false, suggestion = null, floor = null } = {}) {
     this.ui.status('');
+    this.ruler = null;
     this.draft = poi ? { ...poi } : null;
     this.requiredFloor = floor;
     this.suggestion = suggestion;

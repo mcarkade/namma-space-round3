@@ -107,6 +107,10 @@ filenames shown in the editor. **Open plan** restores the marks and asks for any
 images the browser needs. Once a scene has a fitted plan image, its map shows the
 **Show floor plan** switch. **Edit places** lists any placements flagged for review.
 
+## Checking scale in the editor
+
+On one floor, select **Measure**, zoom in and choose two landmarks you measured on site. The map shows their straight horizontal separation. Use a long, level span to reduce the effect of a small placement error. Repeat the measurement before drawing conclusions. Select **Done** to return to placing doors. This tool leaves pins and scale unchanged.
+
 ## AR directions (Android Chrome)
 
 The directions panel shows **Walk with AR** on phones that support WebXR AR, such as Chrome on an ARCore phone.

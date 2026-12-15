@@ -25,6 +25,25 @@ from common import log, read_json, write_json
 from folders import floor_number, floor_pair, parse, stairs_folder
 
 
+def length_floors(value, names):
+    """A shared measurement can name several floors, for example 'FF and SF'."""
+    if value is None or value == "":
+        return set(names)
+    codes = value if isinstance(value, list) else re.split(r"\s*(?:,|&|\band\b)\s*", str(value), flags=re.I)
+    display = {str(name).strip().casefold(): number for number, name in names.items()}
+    matched = set()
+    for code in codes:
+        key = str(code).strip()
+        if key.casefold() in display:
+            matched.add(display[key.casefold()])
+        else:
+            try:
+                matched.add(floor_number(key))
+            except SystemExit:
+                log(f"Skipping unknown floor '{key}' in a tape measurement. Check the survey.")
+    return matched.intersection(names)
+
+
 def walls_apart(points, cams, floor_y, step=0.5, band=(0.5, 2.0), reach=2.5):
     """Median distance between the nearest wall on each side of a straight camera path."""
     xz = cams[:, [0, 2]]
@@ -92,6 +111,9 @@ def main():
 
     for s in meas.get("stairs", []):
         a, b = sorted(floor_pair(s["between"]))
+        if a not in level or b not in level:
+            log(f"Cannot check stairs {s['between']}: one or both floors are absent from the model.")
+            continue
         riser = float(np.mean([r for r in s["riser_cm"] if r]))
         letter = s.get("staircase", "A")
         if not isinstance(letter, str) or not re.fullmatch(r"[A-Za-z]", letter):
@@ -141,10 +163,11 @@ def main():
             add(f"stairs width, {s['between']}", s["width_cm"], float(np.median(ws)) if ws else None,
                 "walls either side of the stairs camera path; weak check, the handrail can read as the wall")
     for L in meas.get("lengths", []):
-        if "corridor width" not in L.get("what", ""):
+        if "corridor width" not in L.get("what", "").lower():
             continue
+        measured = length_floors(L.get("floor"), name)
         for k, nm in name.items():
-            if L.get("floor") and floor_number(L["floor"]) != k:
+            if k not in measured:
                 continue
             c = np.array([pose[n] for n in pose if by[n].get("folder") == f"floor{k}"
                           and "corridor" in (by[n].get("take") or video[by[n]["clip"] - 1]).lower()])

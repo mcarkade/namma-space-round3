@@ -27,6 +27,13 @@ def run_dir(placed, models=1):
 
 
 def main():
+    from checks import length_floors
+    names = {2: "First floor", 3: "Second floor", 4: "Third floor"}
+    assert length_floors("FF and SF", names) == {2, 3}
+    assert length_floors("Third floor", names) == {4}
+    assert length_floors(["TF", "unknown"], names) == {4}
+    assert length_floors(None, names) == set(names)
+
     # The hostel map: 97.8% placed, floor3 at 95.7%: passes.
     assert R.placement_problems(run_dir({"floor2": (2489, 2509), "floor3": (2981, 3115), "stairs2-3": (148, 148)})) == []
     # A whole stretch lost on one floor fails even though the total clears 95%.

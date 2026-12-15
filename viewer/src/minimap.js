@@ -507,14 +507,15 @@ export class Minimap {
     return [(clientX - r.left) * (this.els.big.width / r.width), (clientY - r.top) * (this.els.big.height / r.height)];
   }
 
+  mapPoint(e) {
+    return toWorld(this.bigView, ...this._canvasPoint(e.clientX, e.clientY));
+  }
+
   /** Map a pointer event on the big canvas to a walkable world position on the shown level. */
   pick(e) {
     const v = this.bigView;
     if (!v) return null;
-    const r = this.els.big.getBoundingClientRect();
-    const px = (e.clientX - r.left) * (this.els.big.width / r.width);
-    const py = (e.clientY - r.top) * (this.els.big.height / r.height);
-    const [x, z] = toWorld(v, px, py);
+    const [x, z] = this.mapPoint(e);
     const { nav } = this;
     const c = nav.col(x);
     const row = nav.row(z);

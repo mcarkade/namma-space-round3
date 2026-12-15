@@ -58,6 +58,8 @@ Run the quick map on the GPU while a return to the site is possible. Check each 
 
 Open [the local editor](http://localhost:8080/?scene=venue&edit=1), press **Start** and **T**. Pick a floor and the walkable side of the correct door. Save a name, category and aliases. Review every required place, then **Export pois.json**. Replace `output/site/scenes/venue/pois.json` with that export. Reopen the ordinary visitor URL in a fresh browser. Drafts live in the editor browser only.
 
+In **Edit places**, select **Measure** and zoom in. Click both ends of a known horizontal span. Compare the distance on the map with your tape reading. This checks scale without changing the map or any places. Select **Done** to resume editing.
+
 Keep a copy of the reviewed file outside the build. A rebuild keeps the last served site in `output/site.previous`. When the walkable map changes, the pipeline moves its previous pins and plan fit into `output/work/venue/previous-places-*`. Check the new entrances before reusing coordinates.
 
 Run the following with Python and Node 22.12+ in the extracted folder.

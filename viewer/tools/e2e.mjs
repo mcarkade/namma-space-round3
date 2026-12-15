@@ -739,6 +739,16 @@ await page.context().close();
   await t.click('#map-editor');
   check(await V(t, () => __viewer.editorMap.bigView.li === 1) && await t.isHidden('#poi-move'),
     'operator map opens on the viewed floor even while the walker is downstairs');
+  const beforeRuler = await scenePlaces();
+  await t.click('#poi-measure');
+  await t.mouse.click(...await mapPoint(1.5, 2));
+  await t.mouse.click(...await mapPoint(4.5, 2));
+  await t.click('#poi-zoom-in');
+  const length = parseFloat(await t.innerText('#poi-map-help'));
+  check(Math.abs(length - 3) < 0.05 && JSON.stringify(beforeRuler) === JSON.stringify(await scenePlaces()),
+    'measuring two points survives zoom without changing any entrance', length);
+  await t.click('#poi-fit');
+  await t.click('#poi-measure');
   await t.click('#poi-missing button');
   check(await t.inputValue('#poi-name') === 'Help desk' && await t.isDisabled('#poi-floors button:first-child'),
     'choosing a missing survey name sets and locks its requested floor');
