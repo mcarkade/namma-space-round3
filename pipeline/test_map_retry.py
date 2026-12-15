@@ -47,6 +47,15 @@ def trial(codes, tries=3, anyway=False, resume=None, budget=None):
                 codes.pop(0)
                 file = w / "sfm" / "sfm_report.json"
                 R.write_json(file, dict(R.read_json(file), registered_fraction=0.43, registered=43))
+            if codes and codes[0] in ("lost_branch", "partial_branch"):
+                hall, branch = (1200, 1) if codes.pop(0) == "lost_branch" else (1150, 48)
+                frames = [{"name": str(i), "folder": "floor1", "clip": 1 if i < 1200 else 2}
+                          for i in range(1260)]
+                R.write_json(w / "frames.json", {"frames": frames})
+                file = w / "sfm" / "sfm_report.json"
+                lost = frames[hall:1200] + frames[1200 + branch:]
+                R.write_json(file, dict(R.read_json(file), registered_fraction=(hall + branch) / len(frames),
+                                        registered=hall + branch, unregistered=[f["name"] for f in lost]))
             if codes and codes[0] == "partial":
                 codes.pop(0)
                 R.write_json(scene / "alignment.json", {"floors": [{"folder": "floor1"}]})
@@ -179,6 +188,13 @@ def main():
     assert renewed[0]["missing_floors"] == ["floor2"] and R.chosen_map(renewed)["attempt"] == 2
     tries, calls, w = trial(["poor", 0, 0], anyway=True)
     assert R.chosen_map(tries)["attempt"] == 2 and "43.0%" in tries[0]["coverage"][0]
+    # A long hall walk can hide a nearly missing outer passage even at 95% overall.
+    tries, _, w = trial(["lost_branch", 0, 0], anyway=True)
+    assert R.chosen_map(tries)["attempt"] == 2 and "clip 2: placed 1 of 60" in tries[0]["coverage"][0]
+    tries, _, w = trial(["lost_branch", 0], anyway=True, budget=95)
+    assert len(tries) == 1 and tries[0]["time_limited"] and R.complete_map(w)
+    tries, _, w = trial(["partial_branch", 0, "lost_branch", 0], tries=2, anyway=True)
+    assert R.chosen_map(tries)["attempt"] == 1 and "48 of 60" in R.placement_problems(w)[0]
     tries, calls, w = trial([8, 0], anyway=True, budget=95)
     assert len(tries) == 1 and tries[0]["time_limited"] and not any(t == "sfm" for t, _ in calls)
     assert trial([], anyway=True, resume=w, budget=95)[0] == tries

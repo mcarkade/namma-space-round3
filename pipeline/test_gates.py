@@ -42,6 +42,19 @@ def main():
     p = R.placement_problems(run_dir({"floor2": (90, 100)}, models=2))
     assert any("pieces" in x for x in p) and any("90.0%" in x for x in p), p
 
+    # A continuous file can revisit the same floor. Check the two sections independently.
+    w = run_dir({"floor4": (109, 120)})
+    frames = R.read_json(w / "frames.json")
+    for i, frame in enumerate(frames["frames"]):
+        frame.update(clip=1, take="R01_TF_Walk" if i < 100 else "R05_TF_Walk")
+    R.write_json(w / "frames.json", frames)
+    counts = R.take_coverage(frames, R.read_json(w / "sfm/sfm_report.json"))
+    assert [(c["placed"], c["of"]) for c in counts] == [(100, 100), (9, 20)]
+    assert any("R05_TF_Walk" in p for p in R.placement_problems(w))
+    labels = R.level_names({"floor_names": {"TF": "Auditorium level", "SF": "Lobby"}})
+    assert R.walk_label("floor4", labels) == "Auditorium level"
+    assert R.walk_label("stairsB4-3", labels) == "Stairs B, Auditorium level to Lobby"
+
     path = {"points": 100, "reached": 100, "fraction": 1.0, "missed": []}
     landing = {"what": "landing above Ground", "error_pct": 3.1}
     width = {"what": "corridor width, Ground", "error_pct": -25.0}   # approximate tape: reported, not a gate

@@ -172,7 +172,7 @@ PATH_FIELDS = {"foldcheck": ("problems",), "arcore": ("takes", "problems"), "sta
 MAP_REJECTED = {3: "the floors came out at different sizes", 4: "a camera path jumps or disagrees with the phone",
                 8: "a staircase is built twice, with the walk up and the walk down placed apart"}
 PLACED_MIN = 0.95        # of all frames; 97.8% on the hostel map (every CPU run alike), 98.9% with GPU matching
-PLACED_PART_MIN = 0.90   # of each video group's frames; the hostel's weakest, floor3, placed 95.7%
+PLACED_PART_MIN = 0.90   # each clip or timed section, including short branches on the same floor
 PATH_REACHED_MIN = 0.95  # of the filmed path within 0.7 m of floor the walker reaches; 100% in every shipped scene
 LANDING_ERROR_MAX = 10   # % against the taped riser x steps; the strong independent check of the scale
 
@@ -216,29 +216,37 @@ def how(attempt):
     return "first mapping" if attempt == 1 else "matching and mapping again"
 
 
+def take_coverage(frames, sfm):
+    """Keep separate walks on the same floor visible, including sections of one long recording."""
+    lost = set(sfm["unregistered"])
+    files = {i: Path(path).name for i, (path, _) in enumerate(frames.get("videos", []), 1)}
+    counts = {}
+    for f in frames["frames"]:
+        clip, section = f.get("clip"), f.get("take")
+        key = (clip, section, f.get("folder"))
+        if key not in counts:
+            label = f"clip {clip}" if clip else f.get("folder", "?")
+            if section or clip in files:
+                label += f" ({section or files[clip]})"
+            counts[key] = {"take": label, "placed": 0, "of": 0}
+        counts[key]["placed"] += f["name"] not in lost
+        counts[key]["of"] += 1
+    return list(counts.values())
+
+
 def placement_problems(w, coverage_only=False):
-    """Identify missing floors, video groups and individual takes, even in a large map."""
+    """Check the whole map and each walk. Every section belongs to exactly one floor or stair direction."""
     sfm = read_json(w / "sfm" / "sfm_report.json")
     frames = read_json(w / "frames.json")
-    lost = set(sfm["unregistered"])
     problems = [] if coverage_only else list(sfm.get("problems", []))
     if sfm["registered_fraction"] < PLACED_MIN:
         problems.append(f"placed {100 * sfm['registered_fraction']:.1f}% of frames (at least {100 * PLACED_MIN:.0f}% needed)")
     if sfm["models"] > 1:
         problems.append(f"the map broke into {sfm['models']} pieces")
-    groups, takes = {}, {}
-    for f in frames["frames"]:
-        placed = f["name"] not in lost
-        g = groups.setdefault(f.get("folder") or "?", [0, 0])
-        g[0] += placed
-        g[1] += 1
-        key = f.get("take") or f.get("clip")
-        if key is not None:
-            takes[key] = takes.get(key, 0) + placed
-    problems.extend(f"no frames placed for take {key}" for key, count in takes.items() if not count)
-    for folder, (placed, n) in sorted(groups.items()):
-        if placed < PLACED_PART_MIN * n:
-            problems.append(f"{folder}: placed {placed} of {n} frames (at least {100 * PLACED_PART_MIN:.0f}% needed)")
+    for row in take_coverage(frames, sfm):
+        if row["placed"] < PLACED_PART_MIN * row["of"]:
+            problems.append(f"{row['take']}: placed {row['placed']} of {row['of']} frames "
+                            f"(at least {100 * PLACED_PART_MIN:.0f}% needed)")
     return problems
 
 
@@ -492,8 +500,13 @@ def fallback_rank(w, row):
     row["floors"] = len(read_json(scene / "alignment.json")["floors"])
     row["largest_gap_m"] = max(gaps, default=0)
     row["spread_pct"] = spread
-    row["registered"] = read_json(w / "sfm" / "sfm_report.json")["registered"]
-    return (-row["floors"], row.get("failed_checks", 1), row["largest_gap_m"], spread, -row["registered"])
+    sfm = read_json(w / "sfm" / "sfm_report.json")
+    row["registered"] = sfm["registered"]
+    # For equal geometry, recover a missing branch before adding more frames of an already covered hall.
+    parts = take_coverage(read_json(w / "frames.json"), sfm)
+    weakest = min((p["placed"] / p["of"] for p in parts), default=1)
+    return (-row["floors"], row.get("failed_checks", 1), row["largest_gap_m"], spread,
+            -min(weakest, PLACED_PART_MIN), -row["registered"])
 
 
 def check_map(args, w, scene, scale_cmd, frames_json, row):
@@ -818,7 +831,32 @@ def spans(names, by_name):
     return out + [cur] if cur else out
 
 
-def shape_report(work, folders, floor_to_floor):
+def level_names(survey):
+    """Use the crew's names even during a partial check with an unfinished survey."""
+    from folders import floor_number
+    names = {}
+    labels = survey.get("floor_names") if isinstance(survey, dict) else None
+    if isinstance(labels, dict):
+        for code, name in labels.items():
+            try:
+                if isinstance(name, str) and name.strip():
+                    names[floor_number(code)] = name.strip()
+            except (AttributeError, SystemExit):
+                continue
+    return names
+
+
+def walk_label(folder, names):
+    from folders import parse, staircase
+    kind = parse(folder)
+    def level(n):
+        return names.get(n) or (f"Basement {1 - n}" if n <= 0 else "Ground floor" if n == 1 else f"Floor {n - 1}")
+    if kind[0] == "floor":
+        return level(kind[1])
+    return f"Stairs {staircase(folder)[0]}, {level(kind[1])} to {level(kind[2])}"
+
+
+def shape_report(work, folders, floor_to_floor, labels):
     """Placed is not the same as right: a dark stairwell can be placed at the wrong height. Each stairs
     video must start and end at the camera height of the floors it joins, next to that floor's own
     frames, and the floors must be as far apart as measured. Returns the number of problems."""
@@ -847,24 +885,25 @@ def shape_report(work, folders, floor_to_floor):
             dy = p[1] - plane[floor]
             dxz = float(np.min(np.linalg.norm(floor_xz[floor] - p[[0, 2]], axis=1)))
             bad = abs(dy) > 0.3 or dxz > 1.5
-            print(f"{'!' if bad else ' '} {folder} {end}: {dy:+.2f} m from floor{floor}'s camera height, "
-                  f"{dxz:.1f} m from its nearest frame" + (". Film this stairs video again, lit and slow." if bad else ""))
+            print(f"{'!' if bad else ' '} {walk_label(folder, labels)} {end}: {dy:+.2f} m from the level walk's "
+                  f"camera height, {dxz:.1f} m from its nearest frame.")
             problems += bad
     if floor_to_floor and len(plane) >= 2:
         k = sorted(plane)
         for a, b in zip(k, k[1:]):
             got = plane[b] - plane[a]
             bad = abs(got / floor_to_floor - 1) > 0.10
-            print(f"{'!' if bad else ' '} floor{a} to floor{b}: {got:.2f} m in the model against {floor_to_floor:.2f} m "
-                  f"measured ({100 * (got / floor_to_floor - 1):+.0f}%)"
-                  + (". Refilm the stair takes between these floors with better lighting." if bad else ""))
+            start, end = (walk_label(f"floor{n}", labels) for n in (a, b))
+            print(f"{'!' if bad else ' '} {start} to {end}: {got:.2f} m in the model against {floor_to_floor:.2f} m "
+                  f"measured ({100 * (got / floor_to_floor - 1):+.0f}%)")
             problems += bad
     return problems
 
 
-def check_report(work, floor_to_floor=None):
+def check_report(work, floor_to_floor=None, survey=None):
     frames = read_json(work / "frames.json")
     sfm = read_json(work / "sfm" / "sfm_report.json")
+    labels = level_names(survey)
     by_name = {f["name"]: f for f in frames["frames"]}
     others = sfm["other_pieces"]
     elsewhere = {n for piece in others for n in piece}
@@ -882,8 +921,12 @@ def check_report(work, floor_to_floor=None):
     lost = set(sfm["unregistered"])
     for folder, names in folders.items():   # each part of the walk must be placed on its own merits
         placed = sum(n not in lost for n in names)
-        flag = "!" if placed < 0.95 * len(names) else " "
-        print(f"{flag} {folder}: placed {placed} of {len(names)} frames")
+        flag = "!" if placed < PLACED_MIN * len(names) else " "
+        print(f"{flag} {walk_label(folder, labels)}: placed {placed} of {len(names)} frames")
+        problems += flag == "!"
+    for row in take_coverage(frames, sfm):
+        flag = "!" if row["placed"] < PLACED_PART_MIN * row["of"] else " "
+        print(f"{flag} {row['take']}: placed {row['placed']} of {row['of']} frames")
         problems += flag == "!"
     if sfm["models"] > 1:
         print(f"! The capture broke into {sfm['models']} pieces that do not connect.")
@@ -894,27 +937,26 @@ def check_report(work, floor_to_floor=None):
               f"Capture a slow, overlapping join from it into an area of the main model.")
     for clip, a, b in spans([n for n in sfm["unregistered"] if n not in elsewhere], by_name):
         if b - a >= 1.0:
-            print(f"! {where(clip, a, b)}: could not be placed. Film that area again, slower.")
+            print(f"! {where(clip, a, b)}: missing from the quick map.")
             problems += 1
     for clip, a, b in frames["blurry_spans"]:
-        print(f"! {where(clip, a, b)}: blurry. Retake steadier.")
+        print(f"! {where(clip, a, b)}: blurry.")
         problems += 1
     if folders and (work / "sfm" / "scene" / "alignment.json").exists():
-        problems += shape_report(work, folders, floor_to_floor)
+        problems += shape_report(work, folders, floor_to_floor, labels)
     if (work / "sfm" / "scene" / "alignment.json").exists():
         from foldcheck import check
         for p in check(work / "sfm" / "scene", work / "frames.json")[1]:
-            print(f"! clip {p['clip']} {fmt(p['from_s'])}-{fmt(p['to_s'])}: the camera path jumps {p['metres']} m, so part of "
-                  f"the walk is placed wrongly. Film that area again, with a slow turn and more overlap.")
+            print(f"! {where(p['clip'], p['from_s'], p['to_s'])}: the camera path jumps {p['metres']} m.")
             problems += 1
         from staircheck import check as stair_joins, describe
         for join in stair_joins(work / "sfm" / "scene", work / "frames.json", floor_to_floor):
             apart = join["result"] == "apart"
-            print(f"{'!' if apart else ' '} {describe(join)}."
-                  + (" Film both takes again, starting and ending on the same spot and facing the same view." if apart else ""))
+            print(f"{'!' if apart else ' '} {describe(join)}.")
             problems += apart
     good = sfm["registered_fraction"] >= PLACED_MIN and sfm["models"] == 1 and not problems
-    print("RESULT:", "GOOD - safe to leave." if good else "RE-FILM the parts listed above.")
+    print("RESULT:", "Quick map passed. Check the doors and signs against your list." if good else
+          "Review the flagged clips. Keep the originals. If permitted, repeat the missed stretch with overlap.")
     print("===============================================\n")
     return good
 
@@ -1065,7 +1107,7 @@ def main():
     if args.check:
         stage("sfm", args, sfm_report, sfm_cmd)
         stage("align", args, scene / "alignment.json", align_cmd)
-        if not check_report(w, args.floor_to_floor):
+        if not check_report(w, args.floor_to_floor, survey):
             raise SystemExit(5)
         return
     train_args = ["--steps", args.steps, "--cap-max", args.cap_max, "--data-factor", args.data_factor, "--lpips", "off"]
@@ -1132,6 +1174,7 @@ def main():
         "hardware": hardware(),
         "minutes": {k: round(v, 1) for k, v in MINUTES.items()},
         "frames_placed": {"placed": sfm["registered"], "of": sfm["images"]},
+        "frames_by_take": take_coverage(read_json(old), sfm),
         "map_attempts": attempts,
         "people_masking": masking,
         "selected_map_attempt": mapped["attempt"],
