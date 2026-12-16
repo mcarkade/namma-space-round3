@@ -18,7 +18,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: pip install "numpy>=2.0" opencv-python-headless pillow pycolmap==4.2.1 scipy rich
       # test_train_visibility needs torch and a GPU build of gsplat; it runs in the container instead.
-      - run: for t in arcore folders foldcheck staircheck ply nav_seeds map_retry gates people takecheck places detect_places markers marks plan_read recovery acceptance site_map; do python pipeline/test_$t.py || exit 1; done
+      - run: for t in arcore camera_groups folders foldcheck staircheck stepped ply nav_seeds map_retry gates people takecheck places detect_places markers marks plan_read recovery acceptance site_map; do python pipeline/test_$t.py || exit 1; done
 
       - run: python setup/test_handover.py
 

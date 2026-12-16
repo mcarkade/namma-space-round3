@@ -19,6 +19,11 @@ height (camera_height_cm, floor to lens with the phone held as when filming): on
 camera plane that height above the floor surface. Without a taped camera height the script stops; it
 never assumes one.
 
+A raked or stepped floor (an auditorium) has no single camera plane, and the floor under its median camera
+is a seating tier. When the measurements name its level stretches (stepped_floor, see stepped.py), that
+floor's camera plane and floor surface come from the frames in those stretches, where camera_height_cm
+was taped. Other floors, and every floor without the entry, are measured as before.
+
 The measurements file also names the floors (floor_names, keyed by the floor codes in the video names).
 Rewrites <scene>/sparse in place, updates alignment.json and writes scale.json.
 
@@ -33,6 +38,7 @@ import numpy as np
 import pycolmap
 from scipy.spatial import cKDTree
 
+import stepped
 from common import log, no_geometry, read_json, write_json
 from folders import floor_number, parse
 from survey import taped_spacing
@@ -70,7 +76,15 @@ def main():
     spacing = taped_spacing(meas)
     align = read_json(args.scene / "alignment.json")
     rec = pycolmap.Reconstruction(args.scene / "sparse")
-    folder = {f["name"]: f.get("folder") for f in read_json(args.frames_json)["frames"]}
+    frames_meta = read_json(args.frames_json)
+    folder = {f["name"]: f.get("folder") for f in frames_meta["frames"]}
+    stepped_info = None
+    try:   # a survey mistake leaves the default measurement, said in scale.json, rather than stopping the build
+        ranges = stepped.level_ranges(meas)
+        on_level = {n for g in stepped.reference_frames(ranges, frames_meta) for n in g} if ranges else set()
+    except ValueError as e:
+        ranges, on_level, stepped_info = None, set(), {"used": False, "reason": str(e)}
+        log(f"! stepped_floor not used: {e}")
     floor_of = {n: parse(f)[1] for n, f in folder.items() if f and parse(f)[0] == "floor"}
     # Only the floors in this model: a storey that did not join through the stairs is in another piece.
     floors = sorted({floor_of[im.name] for im in rec.images.values() if im.has_pose and im.name in floor_of})
@@ -84,7 +98,22 @@ def main():
         return np.array([im.projection_center() for im in rec.images.values()
                          if im.has_pose and floor_of.get(im.name) == k])
 
-    plane = {f: float(np.median(cams(f)[:, 1])) for f in floors}
+    def level_cams(k):
+        return np.array([im.projection_center() for im in rec.images.values()
+                         if im.has_pose and floor_of.get(im.name) == k and im.name in on_level]).reshape(-1, 3)
+
+    stepped_floors = [f for f in floors if len(level_cams(f)) >= stepped.MIN_FRAMES]
+
+    def basis(k):
+        """The cameras that measure floor k: its level stretches when it has them."""
+        return level_cams(k) if k in stepped_floors else cams(k)
+
+    if ranges:
+        stepped_info = {"used": bool(stepped_floors), "measured_from_level_stretches": [names[f] for f in stepped_floors],
+                        "reference_frames": {names[f]: len(level_cams(f)) for f in stepped_floors}}
+        log("Level stretches measure " + (", ".join(names[f] for f in stepped_floors) or "no floor: too few placed frames"))
+
+    plane = {f: float(np.median(basis(f)[:, 1])) for f in floors}
     pairs = [(a, b) for a, b in zip(floors, floors[1:]) if (a, b) in spacing]
     if len(floors) > 1 and not pairs:
         raise SystemExit(f"No taped floor-to-floor height between adjacent floors; add a stairs entry.")
@@ -98,7 +127,7 @@ def main():
     elif taped_cam:
         # One floor: scale so the camera plane is the taped camera height above the floor surface.
         pts = np.array([p.xyz for p in rec.points3D.values()])
-        height = plane[floors[0]] - floor_surface(pts, cams(floors[0]))
+        height = plane[floors[0]] - floor_surface(pts, basis(floors[0]))
         if height <= 0:
             no_geometry("The camera path is below the reconstructed floor.")
         k = taped_cam / 100 / height
@@ -110,21 +139,21 @@ def main():
     rec.transform(pycolmap.Sim3d(k, pycolmap.Rotation3d(np.eye(3)), np.zeros(3)))
 
     points = np.array([p.xyz for p in rec.points3D.values()])
-    surface = {f: floor_surface(points, cams(f)) for f in floors}
+    surface = {f: floor_surface(points, basis(f)) for f in floors}
     base = surface[floors[0]]
     rec.transform(pycolmap.Sim3d(1.0, pycolmap.Rotation3d(np.eye(3)), np.array([0.0, -base, 0.0])))
 
     if not pairs:
         # The floor band is found again at the new scale and can move by a bin; one more uniform scale about
         # the floor (now y = 0) puts the camera plane exactly the taped height above it.
-        height = float(np.median(cams(floors[0])[:, 1]))
+        height = float(np.median(basis(floors[0])[:, 1]))
         if height <= 0:
             no_geometry("The camera path is below the reconstructed floor.")
         k2 = taped_cam / 100 / height
         rec.transform(pycolmap.Sim3d(k2, pycolmap.Rotation3d(np.eye(3)), np.zeros(3)))
         k, base = k * k2, base * k2
         surface = {f: base for f in floors}   # level 0
-    plane = {f: float(np.median(cams(f)[:, 1])) for f in floors}
+    plane = {f: float(np.median(basis(f)[:, 1])) for f in floors}
     level = {f: surface[f] - base for f in floors}
     cam_h = {f: plane[f] - level[f] for f in floors}
     if min(cam_h.values()) <= 0:
@@ -164,7 +193,7 @@ def main():
         "camera_height_m": {names[f]: round(h, 3) for f, h in cam_h.items()},
         "floor_levels_m": {names[f]: round(level[f], 3) for f in floors},
         "floors_disagree_pct": round(100 * (spread - 1), 1) if spread > 1 + MAX_HEIGHT_SPREAD else None,
-        "checks": checks})
+        "checks": checks, **({"stepped_floor": stepped_info} if stepped_info else {})})
     log(f"Scaled x{k:.4f}; floors at {[round(level[f], 3) for f in floors]} m; camera height "
         + ", ".join(f"{h:.3f}" for h in cam_h.values()) + " m")
 

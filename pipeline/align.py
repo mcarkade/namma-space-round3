@@ -14,6 +14,9 @@
   * Yaw: walls are turned to line up with the X and Z axes, so the minimap reads
     naturally.
   * Origin: the floor point under the first frame, the start of the walk.
+  * Raked or stepped floors: with --measurements naming the level stretches of the walk (see stepped.py),
+    up comes from the sideways axes and those stretches, and the scale, the floor level and the camera
+    plane come from the frames in them instead of from every camera on the floor.
 
 The model in <scene>/sparse is rewritten in place; alignment.json records the
 transform and the floors.
@@ -25,6 +28,7 @@ import cv2
 import numpy as np
 import pycolmap
 
+import stepped
 from common import log, no_geometry, read_json, write_json
 
 
@@ -114,6 +118,8 @@ def main():
                     help="with floor folders: each storey's level is its camera plane minus the first storey's "
                          "camera height, instead of the floor found under its cameras. For shiny floors, whose "
                          "reflections read as floor below the real one")
+    ap.add_argument("--measurements", type=Path,
+                    help="survey JSON; only its stepped_floor entry is read here (level stretches of a raked floor)")
     args = ap.parse_args()
 
     rec = pycolmap.Reconstruction(args.scene / "sparse")
@@ -122,8 +128,29 @@ def main():
     rots = np.array([im.cam_from_world().rotation.matrix() for im in images])
     pts = np.array([p.xyz for p in rec.points3D.values()])
 
+    # 0. Level stretches of a raked floor, if the survey names them.
+    ranges, stepped_info = None, None
+    if args.measurements:
+        try:   # a survey mistake leaves the default alignment, said in the report, rather than stopping the build
+            ranges = stepped.level_ranges(read_json(args.measurements))
+            if ranges and not args.frames_json:
+                raise ValueError("stepped_floor needs --frames-json to find its frames.")
+            names = stepped.reference_frames(ranges, read_json(args.frames_json)) if ranges else []
+        except ValueError as e:
+            ranges, stepped_info = None, {"used": False, "reason": str(e)}
+            log(f"! stepped_floor not used: {e}")
+    if ranges:
+        row_of = {im.name: i for i, im in enumerate(images)}
+        groups = [[row_of[n] for n in g if n in row_of] for g in names]
+        level = np.zeros(len(images), bool)
+        level[[i for g in groups for i in g]] = True
+        if level.sum() < stepped.MIN_FRAMES:
+            stepped_info = {"used": False, "reason": f"only {int(level.sum())} placed frames in the level stretches"}
+            log(f"! stepped_floor not used: {stepped_info['reason']}")
+            ranges = None
+
     # 1. Up from the cameras.
-    up = camera_up(rots)
+    up = stepped.up(rots, [centers[g] for g in groups]) if ranges else camera_up(rots)
     R = rotation_to_y(up)
     c, p = centers @ R.T, pts @ R.T
 
@@ -146,7 +173,7 @@ def main():
                     masks[group[row[el.image_id]]][j] = True
             seen = [masks[g] for g in group]
     by_floor = {k: v for k, v in by_floor.items() if len(v) >= 10}
-    if by_floor:
+    if by_floor and not ranges:   # a raked floor's cameras are not one plane
         stacked = np.concatenate([c[v] - c[v].mean(0) for v in by_floor.values()])
         n = np.linalg.svd(stacked, full_matrices=False)[2][2]
         n = n if n[1] > 0 else -n
@@ -165,7 +192,13 @@ def main():
     ok = ~np.isnan(floors)
     if ok.sum() < max(5, 0.2 * len(c)):
         no_geometry("Could not find the floor under enough cameras. Keep more floor in view on the return walk.")
-    heights = c[ok, 1] - floors[ok]
+    basis = ok
+    if ranges:
+        basis = ok & level
+        if basis.sum() < 5:
+            log("! The floor was not found under the level stretches; scaling from all cameras")
+            basis = ok
+    heights = c[basis, 1] - floors[basis]
     unit_h = np.median(heights)
 
     # 3. Refine up with a plane through floor points under the cameras of the main level.
@@ -177,7 +210,7 @@ def main():
         d2 = (p[:, 0] - c[i, 0]) ** 2 + (p[:, 2] - c[i, 2]) ** 2
         sel |= (d2 < (0.6 * unit_h) ** 2) & (np.abs(p[:, 1] - floors[i]) < 0.05 * unit_h)
     fp = p[sel]
-    if len(fp) >= 50 and not by_floor:
+    if len(fp) >= 50 and not by_floor and not ranges:
         n = np.linalg.svd(fp - fp.mean(0), full_matrices=False)[2][2]
         n = n if n[1] > 0 else -n
         tilt = np.degrees(np.arccos(np.clip(n[1], -1, 1)))
@@ -190,6 +223,20 @@ def main():
             log(f"Floor plane refined the up direction by {tilt:.1f} degrees")
         else:
             log(f"Floor plane disagrees with the cameras by {tilt:.0f} degrees; keeping the camera estimate")
+
+    # 3b. Raked floor: refine up with the floor under the level stretches, if that is a wide patch that agrees.
+    if ranges:
+        n = stepped.floor_normal(p, c[basis], floors[basis], unit_h)
+        tilt = None if n is None else stepped.tilt_deg(n)
+        refined = tilt is not None and tilt < stepped.FLOOR_TILT_DEG
+        if refined:
+            R = rotation_to_y(n) @ R
+            c, p = centers @ R.T, pts @ R.T
+            floors = local_floors(c, p, 0.6 * unit_h, 0.3 * unit_h, seen)
+            ok = ~np.isnan(floors)
+            basis = ok & level if (ok & level).sum() >= 5 else ok
+            heights = c[basis, 1] - floors[basis]
+            log(f"Floor under the level stretches refined the up direction by {tilt:.2f} degrees")
 
     # 4. Scale from the camera height above the floor.
     scale = args.camera_height / float(np.median(heights))
@@ -204,9 +251,13 @@ def main():
     #    camera's estimate can catch a desk top or a reflection in a shiny floor).
     #    With floor folders, each storey's level is the median floor under that folder's cameras:
     #    reflections and stair cameras fill the gaps between storeys, so clustering would merge them.
-    folder_level = {k: float(np.nanmedian(floors[v])) for k, v in by_floor.items()}
+    rows = by_floor
+    if ranges:   # a floor with level stretches takes its level and camera plane from them
+        rows = {k: [i for i in v if level[i]] if level[v].sum() >= 5 else v for k, v in by_floor.items()}
+        rows = rows or {None: np.flatnonzero(level)}
+    folder_level = {k: float(np.nanmedian(floors[v])) for k, v in rows.items()}
     if folder_level and args.levels_from_cameras:
-        plane = {k: float(np.median(c[v, 1])) for k, v in by_floor.items()}
+        plane = {k: float(np.median(c[v, 1])) for k, v in rows.items()}
         base = min(plane, key=plane.get)
         h_cam = plane[base] - folder_level[base]
         folder_level = {k: plane[k] - h_cam for k in plane}
@@ -229,7 +280,8 @@ def main():
     c = np.array([im.projection_center() for im in sorted(rec.images.values(), key=lambda im: im.name)])
     floors_m = scale * (floors - first_floor)
     if folder_level:
-        floor_list = sorted(({"y": round(scale * (y - first_floor), 3), "cameras": len(by_floor[k]), "folder": k}
+        floor_list = sorted(({"y": round(scale * (y - first_floor), 3), "cameras": len(by_floor.get(k, c)),
+                              **({"folder": k} if k else {})}
                              for k, y in folder_level.items()), key=lambda f: f["y"])
     else:
         levels = cluster_levels(floors_m[ok], 0.6 * args.camera_height, max(5, int(0.05 * ok.sum())))
@@ -246,6 +298,12 @@ def main():
         "bounds": {"min": np.percentile(np.array([pp.xyz for pp in rec.points3D.values()]), 1, axis=0).round(3).tolist(),
                    "max": np.percentile(np.array([pp.xyz for pp in rec.points3D.values()]), 99, axis=0).round(3).tolist()},
     }
+    if ranges:
+        stepped_info = stepped.report(ranges, groups, c[:, 1], rots[:, 0, :] @ R[1], tilt, refined)
+        for w in stepped_info["warnings"]:
+            log(f"! {w}")
+    if stepped_info:
+        report["stepped_floor"] = stepped_info
     write_json(args.scene / "alignment.json", report)
     log(f"Aligned: scale {scale:.4f}, yaw correction {report['yaw_correction_deg']} deg, "
         f"{len(floor_list)} floor(s) at {[f['y'] for f in floor_list]} m")

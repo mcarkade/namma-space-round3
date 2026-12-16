@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { nearestFloorIndex } from './nav.js';
 import { Router } from './route.js';
-import { liftPairs, onFloor, sceneTransfer } from './transfers.js';
+import { facingDoor, liftPairs, onFloor, sceneTransfer } from './transfers.js';
 import { WALK_SPEED } from './player.js';
 import { metres } from './navigation-ui.js';
 import { closestToPlace, hasArrived, routeProgress, nextCue, pointAt } from './path.js';
@@ -127,6 +127,8 @@ export class Wayfinding {
     this.pending = new Map();
     this.requestId = 0;
     this.checkAt = 0;
+    this.doors = [];
+    this.doorButton = $('doorway');
     this.generation = 0;
     this.refreshPois();
     this.pinLayer.hidden = false;
@@ -224,8 +226,25 @@ export class Wayfinding {
     if (!active) this.aim.hidden = true;
   }
 
+  nearbyDoor() {
+    if (this.destination) return null;
+    return facingDoor(this.doors, this.player, this.minimap.currentLevel(this.player.pos.y), this.placed, this.pendingDoor?.via);
+  }
+
   updateView(floor, locked) {
     const { camera, player } = this;
+    if (this.doors.length) {
+      const door = this.pinLayer.hidden ? null : this.nearbyDoor();
+      if (this.currentDoor !== door) {
+        this.currentDoor = door;
+        this.doorButton.hidden = !door;
+        if (door) {
+          const { via } = door;
+          const goal = this.pendingDoor?.via === via && this.pendingDoor.leg.goal;
+          this.doorButton.querySelector('span').textContent = via.connection.action + (goal ? ` → ${goal.name}` : '');
+        }
+      }
+    }
     this.routeGroup.visible = !this.pinLayer.hidden;
     // The walkway gives way to a route, so only one line is on the floor at a time.
     this.walkGroup.visible = !this.pinLayer.hidden && this.showWalkway && !this.destination;
@@ -402,7 +421,18 @@ export class Wayfinding {
     });
   }
 
-  async directions(poi, now = performance.now(), transfer = sceneTransfer(poi, this.store.sceneId)) {
+  transferFor(poi, goal) {
+    if (poi.connection?.action != null) {
+      const door = this.doors.find((d) => d.via === poi);
+      if (!door) return null;
+      const transfer = sceneTransfer(poi, this.store.sceneId, goal ?? door.goal);
+      return transfer && { ...transfer, file: door.file };
+    }
+    return sceneTransfer(poi, this.store.sceneId, goal);
+  }
+
+  async directions(poi, now = performance.now(), transfer = this.transferFor(poi)) {
+    this.pendingDoor = null;
     this.transfer = transfer;
     if (this.destination && this.destination !== poi) this.showRoute(null);
     this.destination = poi;
@@ -410,7 +440,7 @@ export class Wayfinding {
     const generation = ++this.generation;
     this.checkAt = now + UPDATE_MS;
     const target = this.targetOf(poi);
-    $('route-name').textContent = poi.name;
+    $('route-name').textContent = transfer?.doorway && transfer.goal ? `${transfer.goal.name} via ${poi.name}` : poi.name;
     $('route-detail').textContent = this.route ? 'Updating directions…' : 'Finding a walking route…';
     $('route-cue').textContent = '';
     $('route-panel').hidden = false;
@@ -452,7 +482,10 @@ export class Wayfinding {
   }
 
   clear() {
-    if (!this.destination) return false;
+    if (!this.destination && !this.pendingDoor) return false;
+    this.pendingDoor = null;
+    this.currentDoor = null;
+    this.doorButton.hidden = true;
     this.generation++;
     this.transfer = null;
     this.destination = null;
@@ -471,9 +504,10 @@ export class Wayfinding {
     const floor = this.minimap.playerLevel(pos.y);
     if (route.exact && floor === this.destination.floor && floor === this.minimap.currentLevel(end[1]) &&
         hasArrived(this.nav, pos, end, { floor, places: this.placed })) {
-      const leg = this.transfer;
+      const leg = this.transfer, via = this.destination;
       if (leg && $('place-dialog').open) return;
       this.clear();
+      if (leg?.doorway && leg.goal) this.pendingDoor = { via, leg };
       if (leg) this.onTransfer(leg);
       else toast('You have arrived');
       return;
@@ -486,7 +520,8 @@ export class Wayfinding {
     const distance = Math.max(0, route.length - progress.along);
     const seconds = Math.ceil(distance / WALK_SPEED);
     const time = seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
-    const detail = route.points.length > 1 ? `${metres(distance)} · about ${time}` : 'No walking route from here';
+    const prefix = this.transfer?.doorway && this.transfer.goal ? 'To door · ' : '';
+    const detail = route.points.length > 1 ? `${prefix}${metres(distance)} · about ${time}` : 'No walking route from here';
     const remaining = route.points.slice(progress.index + 1);
     // Stair points are skipped: a half-landing must not read as "down to the floor below".
     const next = remaining.map((p) => this.minimap.levelAt(p[1])).find((f) => f !== null && f !== floor);

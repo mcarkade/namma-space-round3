@@ -55,6 +55,7 @@ class Recovery(unittest.TestCase):
                 raise SystemExit(1)
             write_json(masks / "people.json", {"frames": 1, "frames_with_people": self.people_frames})
         elif stage == "sfm":
+            self.sfm_command = cmd
             self.assertEqual("--masks" in cmd, bool(self.people_frames))
             (w / "sfm/scene").mkdir(parents=True, exist_ok=True)
             write_json(w / "sfm/sfm_report.json", {"unregistered": [], "registered_fraction": 1,
@@ -124,6 +125,39 @@ class Recovery(unittest.TestCase):
                             for p in report["problems"]), report["problems"])
         clean = self.build("--publish-anyway", "--redo", "sfm")
         self.assertFalse(any("45.14 m" in p for p in clean["problems"]))
+
+    def test_quality_options_reuse_only_the_unaffected_stages(self):
+        opts = ["--publish-anyway", "--train-every", "1", "--schedule-steps", "45000"]
+        self.build(*opts)
+        self.calls.clear()
+        self.build(*opts, "--max-spz-mb", "95")
+        self.assertEqual(self.calls, ["export", "checks"])
+        self.calls.clear()
+        self.build(*opts)
+        self.assertNotIn("train", self.calls)
+        self.calls.clear()
+        self.build("--publish-anyway", "--train-every", "1")
+        self.assertIn("train", self.calls)
+        self.assertNotIn("sfm", self.calls)
+        self.calls.clear()
+        self.build("--publish-anyway")
+        self.assertIn("sfm", self.calls)
+        self.assertNotIn("frames", self.calls)
+
+    def test_changing_lens_assignment_invalidates_matches_but_keeps_frames(self):
+        self.build("--publish-anyway")
+        opts = ["--publish-anyway", "--reuse-matches"]
+        self.calls.clear()
+        self.build(*opts, "--camera-groups", "2")
+        self.assertNotIn("frames", self.calls)
+        self.assertIn("sfm", self.calls)
+        self.assertEqual(self.sfm_command[self.sfm_command.index("--camera-groups") + 1], "2")
+        self.assertNotIn("--reuse-matches", self.sfm_command)
+        self.build(*opts, "--camera-groups", "2", "--redo", "sfm")
+        self.assertIn("--reuse-matches", self.sfm_command)
+        self.build(*opts)
+        self.assertNotIn("--camera-groups", self.sfm_command)
+        self.assertNotIn("--reuse-matches", self.sfm_command)
 
     def test_changed_inputs_override_later_redo(self):
         self.build("--publish-anyway")

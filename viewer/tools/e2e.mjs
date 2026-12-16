@@ -102,7 +102,9 @@ async function walkTo(page, x, z, { tol = 0.12, ms = 20000, fast = true } = {}) 
       'E opens the aimed pin while pointer locked');
     await lp.click('#place-close');
     await lp.waitForFunction(() => Boolean(document.pointerLockElement));
-    await lp.mouse.click(640, 360);
+    // Moving the locked mouse to a coordinate first turns the player away from the pin.
+    await lp.mouse.down();
+    await lp.mouse.up();
     await lp.waitForSelector('#place-info:not([hidden])');
     check(await lp.textContent('#place-title') === 'Entrance', 'clicking the aimed pin opens the same details as E');
     await lp.click('#place-close');
@@ -679,6 +681,38 @@ await page.context().close();
   await context.close();
 }
 
+/* Walking controls must stay usable when the AR action is offered. */
+{
+  const { context, page: t } = await open('about:blank', {
+    viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true,
+  });
+  await t.addInitScript(() => Object.defineProperty(navigator, 'xr', { value: { isSessionSupported: async () => true } }));
+  await t.goto(`${base}?scene=test-house&debug=1`);
+  await t.tap('#start');
+  await V(t, () => __viewer.wayfinding.directions({ name: 'Stage via Auditorium 3011 side door', floor: 0, position: [10.65, 0, 2.85] }));
+  await t.waitForSelector('#route-ar');
+  for (const [width, height] of [[390, 844], [320, 568], [844, 390]]) {
+    await t.setViewportSize({ width, height });
+    const report = await V(t, () => {
+      const r = (id) => document.getElementById(id).getBoundingClientRect();
+      const panel = r('route-panel'), map = r('mini');
+      const hit = (x, y) => document.elementFromPoint(innerWidth * x, innerHeight * y)?.id;
+      return {
+        separated: panel.top >= map.bottom || panel.right <= map.left,
+        actions: ['route-guide', 'route-ar', 'route-clear'].every((id) => {
+          const b = r(id);
+          return b.width >= 44 && b.height >= 44 && b.left >= panel.left && b.right <= panel.right && b.bottom <= panel.bottom;
+        }),
+        walk: hit(0.16, 0.77), look: hit(0.82, 0.73),
+      };
+    });
+    check(report.separated && report.actions && report.walk === 'touch-left' && report.look === 'touch-right',
+      `touch: AR directions leave the map, joystick and camera unobstructed at ${width}×${height}`, JSON.stringify(report));
+    await shot(t, `touch-route-${width}`);
+  }
+  await context.close();
+}
+
 /* ------------------------------------------------------------ optional scene data */
 {
   const { context, page: t } = await open('about:blank');
@@ -925,6 +959,127 @@ await page.context().close();
   await t.waitForFunction(() => __viewer.wayfinding.route?.exact);
   check((await pos(t)).y === 3.05 && await V(t, () => __viewer.wayfinding.destination.id === 'reading-room'),
     'walking directions resume at the selected lift exit toward the original goal');
+  await context.close();
+}
+
+/* ------------------------------------------------------------ two views of a doorway */
+{
+  const { context, page: t, errors } = await open('about:blank', {
+    viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+  });
+  const gallery = 'test-gallery';
+  const requests = [];
+  t.on('request', (req) => {
+    if (req.url().includes('/test-gallery/scene.ply')) requests.push(req.method());
+  });
+  await t.addInitScript(() => Object.defineProperty(navigator, 'connection', {
+    value: { effectiveType: '4g', downlink: 10, saveData: false },
+  }));
+  const door = {
+    id: 'side-door', name: 'Gallery entrance', position: [4.6, 0, 2.35], entryYaw: 0,
+    floor: 0, aliases: [], category: 'facility',
+    connection: { scene: gallery, entry: 'inside', name: 'Gallery', action: 'Enter gallery' },
+  };
+  const inside = {
+    ...door, id: 'inside', name: 'Gallery exit', position: [2.5, 0, 0.95], entryYaw: Math.PI,
+    connection: { scene: 'test-house', entry: door.id, name: 'Lobby', action: 'Exit gallery' },
+  };
+  const goal = { id: 'stage', name: 'Stage', position: [4.6, 0, 2.35], floor: 0, aliases: [], category: 'item' };
+  await t.route('**/scenes/index.json', (r) => r.fulfill({ json: [{ id: 'test-house' }, { id: gallery }] }));
+  await t.route('**/scenes/test-house/pois.json', (r) => r.fulfill({ json: [door] }));
+  let release;
+  const waitForOpening = new Promise((resolve) => { release = resolve; });
+  await t.route('**/scenes/test-gallery/**', async (r) => {
+    const url = r.request().url().replace('/test-gallery/', '/test-house/');
+    if (url.endsWith('pois.json')) return r.fulfill({ json: [inside, goal] });
+    if (url.endsWith('manifest.json')) {
+      const data = await (await r.fetch({ url })).json();
+      return r.fulfill({ json: { ...data, name: 'Gallery exhibition hall' } });
+    }
+    if (url.endsWith('tour.json')) await waitForOpening;
+    return r.continue({ url });
+  });
+  await t.goto(`${base}?scene=test-house&debug=1&lock=0`);
+  await t.waitForSelector('#start:enabled');
+  await t.waitForFunction(() => __viewer.wayfinding.doors.length);
+  check(!requests.length, 'the landing screen loads no model from the next room');
+  await t.click('#start');
+  await V(t, () => {
+    const { renderer, mesh, meshes, spark } = __viewer;
+    const gl = renderer.getContext();
+    window.addEventListener('pagehide', () => {
+      const released = spark.isDisposed && !mesh.packedSplats && !meshes.length && gl.isContextLost();
+      sessionStorage.setItem('test-release', String(released));
+    });
+  });
+  await t.tap('#open-search');
+  await t.fill('#place-query', 'stage');
+  check(/via Gallery entrance/.test(await t.textContent('#place-results')) && await t.isHidden('#search-jump'),
+    'linked search names the doorway and offers no jumps between unrelated coordinates');
+  await t.tap('#search-route');
+  await t.waitForFunction(() => __viewer.wayfinding.route?.exact);
+  check(await V(t, () => __viewer.wayfinding.destination.id === 'side-door') && await t.isHidden('#doorway'),
+    'the first walk targets the local side door');
+  await t.tap('#route-guide');
+  await t.waitForSelector('#transfer-continue');
+  check(await t.textContent('#transfer-continue') === 'Enter gallery' && /Stage/.test(await t.textContent('#transfer-note')),
+    'guided walking stops at the threshold for an explicit crossing');
+  await t.waitForFunction(async () => !!await caches.match(new URL('./.namma-door', location.href).href));
+  check(requests.join() === 'GET' && await V(t, () => __viewer.meshes.length === 1),
+    'the background fetch keeps the gallery compressed and off the GPU');
+  await t.keyboard.press('Escape');
+  await t.waitForSelector('#doorway');
+  check(/Stage/.test(await t.textContent('#doorway')), 'dismissing the prompt retains the destination at this door');
+  await t.keyboard.press('f');
+  await t.waitForURL('**/?scene=test-gallery&**');
+  await t.waitForFunction(() => document.getElementById('scene-name').textContent === 'Opening Gallery exhibition hall');
+  check(await t.isHidden('#loading .controls') && await t.isHidden('#start') && await t.isHidden('#loading .touch-note'),
+    'the crossing shows the next area without repeating startup controls');
+  release();
+  await t.waitForFunction(() => window.__viewer?.manifest.id === 'test-gallery' && __viewer.wayfinding.route?.exact);
+  const entry = await pos(t);
+  check(requests.join() === 'GET,HEAD' && await V(t, () => sessionStorage.getItem('test-release') === 'true'),
+    'crossing releases the old GPU context and reuses the gallery after a version check');
+  check(entry.x === 2.5 && entry.z === 0.95 && entry.yaw === Math.PI &&
+    new URL(t.url()).searchParams.get('poi') === 'stage' && await V(t, () => __viewer.wayfinding.destination.id === 'stage') &&
+    await t.textContent('#floor-flash') === 'Gallery exhibition hall',
+    'Escape then F enters the named area at the given heading and continues to the stage');
+  const label = await t.locator('#floor-flash').boundingBox();
+  const mini = await t.locator('#mini').boundingBox();
+  check(label.x + label.width < mini.x || label.y > mini.y + mini.height, 'the arrival label leaves the map clear');
+  await t.tap('#route-clear');
+  await t.waitForFunction(() => __viewer.wayfinding.doors.length);
+  check(await t.isHidden('#doorway'), 'arriving facing into a room never asks to turn straight back');
+  await V(t, () => __viewer.setLook(0));
+  await t.waitForSelector('#doorway');
+  check(/Exit gallery/.test(await t.textContent('#doorway')) && (await t.locator('#doorway').boundingBox()).height >= 44,
+    'turning to face the door offers a reachable exit control while exploring on a phone');
+  await t.tap('#doorway');
+  await t.waitForFunction(() => window.__viewer?.manifest.id === 'test-house' && __viewer.state === 'playing');
+  const returnPoint = await pos(t);
+  check(returnPoint.x === 4.6 && returnPoint.z === 2.35 && !errors.length,
+    'the exit returns to the surveyed pin on the other side', errors.join(' | '));
+  await t.waitForFunction(() => __viewer.wayfinding.doors.length);
+  const chooseStage = async () => {
+    await t.tap('#open-search');
+    await t.fill('#place-query', 'stage');
+    await t.tap('#search-route');
+    await t.waitForSelector('#transfer-continue');
+  };
+  await chooseStage();
+  await t.tap('#place-close');
+  await t.waitForSelector('#doorway');
+  check(/Stage/.test(await t.textContent('#doorway')), 'closing the prompt keeps the selected destination even when facing away');
+  await chooseStage();
+  await t.tap('#transfer-cancel');
+  await V(t, () => __viewer.setLook(Math.PI));
+  await t.waitForSelector('#doorway');
+  check(!/Stage/.test(await t.textContent('#doorway')), 'cancelling directions clears the previous destination');
+  await chooseStage();
+  await t.tap('#transfer-continue');
+  await t.waitForFunction(() => window.__viewer?.manifest.id === 'test-gallery' && __viewer.wayfinding.route?.exact);
+  check(await V(t, () => __viewer.wayfinding.destination.id === 'stage') && !errors.length,
+    'tapping Continue also preserves the destination', errors.join(' | '));
   await context.close();
 }
 

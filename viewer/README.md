@@ -93,6 +93,26 @@ Add these fields only to surveyed entries in the **served** `pois.json`. Edit th
 
 Run `node tools/check_routes.mjs <scene-folder>` for each scene, including the destination scene. A lift or linked exit is a handoff. No walking segment is drawn through an unobserved gap. For a plan comparison of separate wings use `python pipeline/site_map.py --help` from the repository root.
 
+### Connect two views of the same door
+
+For separately captured rooms, verify which door opens in both views. Add a pin on clear floor on each side. Set each pin’s `entryYaw` in radians to face away from the door, into that pin’s own scene. To face a visible point, use `Math.atan2(pinX - pointX, pinZ - pointZ)`. Use the exact foot height on each grid. Never copy coordinates from one room into another.
+
+For example, a lobby pin named **Gallery entrance** with ID `gallery-door` and a gallery pin named **Gallery exit** with ID `lobby-door` use these respective `connection` objects.
+
+```json
+{"scene":"gallery","entry":"lobby-door","name":"Gallery","action":"Enter gallery"}
+```
+
+```json
+{"scene":"lobby","entry":"gallery-door","name":"Lobby","action":"Exit gallery"}
+```
+
+Publish both scenes in `scenes/index.json` and test both directions from the visitor URL. The `action` enables search one door away. Choose **Directions** to walk to the correct door. The distance shown is for that leg. Confirm the crossing to open the next view facing into the room, with directions to the selected place. While exploring freely, face the door within one metre and select the action or press **F**. On a phone, exit AR before crossing and align again on the other side.
+
+Closing the doorway prompt keeps your destination. Select the door again or press **F** there to continue. Choose **Cancel directions**, press **X** while walking or start a different route to clear that destination.
+
+After Start, the viewer can preload one model in the background for a nearby door or the active route. It keeps the file compressed until you cross. This requires HTTPS or localhost, browser cache access and a server validator (ETag or Last-Modified). Files above 100 MB, Save Data and slow connections skip preloading. Add `&preload=0` to disable it. The next view still needs time to decode and draw.
+
 ## Trace a floor plan
 
 Open `http://127.0.0.1:5173/plan.html` while the local viewer is running. The editor
@@ -119,15 +139,22 @@ It opens the camera and draws the route as chevrons on the real floor, a few met
 
 1. Choose **Directions** to your destination, then **Walk with AR**. **You are at** suggests the location
    in the 3D view. Tap **Change** if you are elsewhere. Select your actual place and floor, stand at that spot,
-   aim at the floor by your feet and tap **I'm here**. The controls sit above Chrome's full-screen notice.
-2. Under **Point at**, choose a second named spot on the same floor, ideally about 6 m away. Walk closer if
-   needed. Aim the ring at the exact floor point and tap **Mark**. Repeat both marks if their spacing differs
-   from the map by more than 12% or their height difference is off by more than 40 cm.
+   aim at the floor by your feet and tap **I'm here** once tracking starts. The first mark uses a floor
+   hit within 1 m of your feet when available. Otherwise it uses the phone’s tracked position and assumes
+   you’re holding it 1.4 m above that spot.
+2. Under **Point at**, choose a second named spot on the same level, ideally about 6 m from the start.
+   Stop near it. If you see four corners, sweep slowly across a tile seam. **Mark** stays visible but
+   disabled until the camera finds a suitable surface. Centre the white ring on the exact floor point and tap
+   **Mark**. A height mismatch over 40 cm blocks the mark. A spacing mismatch over 12% keeps your first
+   point so you can retry the second. Use **Start over** if the first was wrong.
 3. Walk. The card shows the floor, the next turn or stairs, the distance and the walking time. The route is
    planned again when you are more than 1.2 m off it. When the route is out of view, a hint at the top says
    whether it is to your left, to your right or behind you. Face the route to see the next turn. If drift puts the phone inside a wall on the map,
-   the route starts from a walkable spot within 1 m. If tracking drops, stop and point at the floor. Directions
-   hide until tracking returns. Arrival requires a clear last step within 1 m on the destination floor.
+   the route starts from a walkable spot within 1 m. If tracking pauses, stop walking. Keep a door frame
+   in view and move the phone slowly from side to side. Directions hide until tracking returns. If the
+   phone resets its coordinate system, repeat both marks. At a doorway between separately mapped spaces,
+   exit AR before crossing and align again in the next space.
+   Arrival requires a clear last step within 1 m on the destination floor.
    For nearby doors, the phone compares distances to the pins using your position before the map adjustment.
 4. **Check** suggests the nearest independent place on this floor. Confirm the name and aim at its exact floor point.
    **Mark** shows the horizontal offset for 12 seconds without changing alignment. Record it before correcting.

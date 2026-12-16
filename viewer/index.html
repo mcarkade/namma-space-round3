@@ -16,27 +16,32 @@
     <div id="hud" hidden>
       <div id="poi-pins" hidden></div>
       <div id="poi-aim" hidden aria-hidden="true"><span></span><output></output></div>
+      <button id="doorway" type="button" hidden aria-keyshortcuts="F">
+        <span></span><kbd aria-hidden="true">F</kbd>
+      </button>
       <div id="wayfinding-tools" class="wayfinding-actions" hidden>
-        <button id="open-search" type="button" aria-haspopup="dialog">Navigation <kbd>/</kbd></button>
-        <button id="open-editor" class="edit-only" type="button">Edit places <kbd>T</kbd></button>
+        <button id="open-search" type="button" aria-haspopup="dialog" aria-keyshortcuts="/">Navigation <kbd aria-hidden="true">/</kbd></button>
+        <button id="open-editor" class="edit-only" type="button" aria-keyshortcuts="T">Edit places <kbd aria-hidden="true">T</kbd></button>
       </div>
-      <section id="route-panel" hidden aria-label="Walking directions">
-        <strong id="route-name"></strong>
-        <div id="route-detail" role="status"></div>
-        <div id="route-cue"></div>
-        <div class="route-buttons">
-          <button id="route-ar" type="button" hidden title="Directions on the real floor through the camera">
-            <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/></svg>
-            Walk with AR
-          </button>
-          <button id="route-guide" type="button" aria-pressed="false" aria-keyshortcuts="G" title="Walk the route for me (G). Move or look to take over.">Guide me</button>
-          <button id="route-clear" type="button" aria-keyshortcuts="X" title="Clear directions (X)">Clear</button>
+      <div id="guidance">
+        <div id="mini">
+          <canvas id="mini-canvas" width="168" height="168"></canvas>
+          <div id="mini-label"></div>
         </div>
-        <p id="route-ar-hint" hidden>AR uses your camera. Guide me plays the 3D route.</p>
-      </section>
-      <div id="mini">
-        <canvas id="mini-canvas" width="168" height="168"></canvas>
-        <div id="mini-label"></div>
+        <section id="route-panel" hidden aria-label="Walking directions">
+          <strong id="route-name"></strong>
+          <div id="route-detail" role="status"></div>
+          <div id="route-cue"></div>
+          <div class="route-buttons">
+            <button id="route-ar" aria-describedby="route-ar-hint" type="button" hidden title="Directions on the real floor through the camera">
+              <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/></svg>
+              Walk with AR
+            </button>
+            <button id="route-guide" type="button" aria-pressed="false" aria-keyshortcuts="G" title="Walk the route for me (G). Move or look to take over.">Guide me</button>
+            <button id="route-clear" type="button" aria-keyshortcuts="X" title="Clear directions (X)">Clear</button>
+          </div>
+          <p id="route-ar-hint" hidden>On site, mark two places with the camera. Guide me walks the route in 3D.</p>
+        </section>
       </div>
       <div id="floor-flash" aria-live="polite"></div>
       <div id="hint">
@@ -64,7 +69,7 @@
     </div>
 
     <!-- Loading / start -->
-    <section id="loading" class="screen" aria-live="polite">
+    <section id="loading" class="screen crossing" aria-live="polite">
       <div class="card">
         <p class="eyebrow"><svg width="24" height="24" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M7 24V8l18 16V8" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="3.2"/><circle cx="7" cy="24" r="3" fill="currentColor"/><circle cx="25" cy="8" r="3" fill="currentColor"/></svg>Namma Space</p>
         <h1 id="scene-name">Loading…</h1>
@@ -82,7 +87,7 @@
           <div><span class="keys"><kbd>Esc</kbd></span><span>Pause or resume</span></div>
         </div>
         <p class="walk-note muted" hidden>The dotted white line shows where the camera walked.</p>
-        <p class="touch-note">Drag on the left to walk. Drag on the right to look around.</p>
+        <p class="touch-note">Drag the left side to walk and the right side to look around.<span id="touch-search-hint" hidden> Tap Navigation to find a place.</span></p>
         <nav id="scene-list" class="scene-list" aria-label="Places" hidden></nav>
       </div>
     </section>
@@ -93,7 +98,7 @@
         <h2>Menu</h2>
         <button id="resume" class="primary" type="button">Resume</button>
         <div id="pause-wayfinding" class="wayfinding-actions" hidden>
-          <button id="pause-search" type="button" aria-haspopup="dialog">Navigation <kbd>/</kbd></button>
+          <button id="pause-search" type="button" aria-haspopup="dialog" aria-keyshortcuts="/">Navigation <kbd aria-hidden="true">/</kbd></button>
           <button id="pause-editor" class="edit-only" type="button">Edit places</button>
         </div>
         <div class="settings">
@@ -124,12 +129,12 @@
       <div class="map-wrap">
         <header class="map-top">
           <div id="map-tabs" class="segmented" role="tablist" aria-label="Floor" hidden></div>
-          <button id="map-close" type="button" aria-label="Close map">Close <kbd>M</kbd></button>
+          <button id="map-close" type="button" aria-label="Close map" aria-keyshortcuts="M">Close <kbd aria-hidden="true">M</kbd></button>
         </header>
         <canvas id="map-canvas" aria-describedby="map-help"></canvas>
         <footer class="map-footer">
           <div class="wayfinding-actions edit-only">
-            <button id="map-editor" type="button">Edit places <kbd>T</kbd></button>
+            <button id="map-editor" type="button" aria-keyshortcuts="T">Edit places <kbd aria-hidden="true">T</kbd></button>
           </div>
           <ul class="legend" aria-label="Pin colours">
             <li data-category="room" style="--dot: #e6e8ec">Rooms</li>
@@ -197,6 +202,7 @@
         <p id="transfer-note" class="muted"></p>
         <div class="wayfinding-actions">
           <button id="transfer-continue" type="button">Continue</button>
+          <button id="transfer-cancel" type="button" hidden>Cancel directions</button>
         </div>
       </section>
       <section id="place-edit" hidden>
@@ -293,7 +299,6 @@
         <span>To <strong id="ar-dest"></strong></span>
       </div>
       <button id="ar-exit" type="button">Exit AR</button>
-      <div id="ar-lost" role="status" hidden></div>
       <section id="ar-card" aria-label="AR directions">
         <div id="ar-copy">
           <div id="ar-phase" aria-live="polite" hidden>
@@ -318,6 +323,13 @@
             </div>
           </div>
           <p id="ar-step" role="status"></p>
+          <p id="ar-lost" role="status" hidden></p>
+          <p id="ar-target" role="status" hidden></p>
+        </div>
+        <div id="ar-finder" aria-hidden="true" hidden>
+          <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">
+            <path d="M4 15V8q0-4 4-4h7M33 4h7q4 0 4 4v7M44 33v7q0 4-4 4h-7M15 44H8q-4 0-4-4v-7"/>
+          </svg>
         </div>
         <div id="ar-actions">
           <button id="ar-place" type="button" aria-controls="ar-picker" aria-expanded="false">
@@ -325,7 +337,7 @@
             <span id="ar-change">Change</span>
           </button>
           <div class="ar-buttons">
-            <button id="ar-mark" type="button" class="ar-primary">Mark</button>
+            <button id="ar-mark" type="button" class="ar-primary" aria-describedby="ar-copy" disabled>Mark</button>
             <button id="ar-check" type="button" hidden>Check</button>
             <button id="ar-realign" type="button" hidden>Realign</button>
             <button id="ar-restart" type="button" hidden>Start over</button>

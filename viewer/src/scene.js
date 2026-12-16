@@ -1,5 +1,7 @@
 // Scene data loading: index.json, manifest.json, nav.bin and the splat file.
 import { NavGrid } from './nav.js';
+import { walkablePin } from './pois.js';
+import { sceneTransfer, doorDirectory } from './transfers.js';
 
 /** An error with a user-facing title and message (shown on the error screen). */
 export class ViewerError extends Error {
@@ -114,6 +116,30 @@ export async function loadNav(manifest) {
   } catch {
     throw new ViewerError('Walking data unavailable', 'This scene needs a valid walkable map. Reload to try again.');
   }
+}
+
+// Check the neighbouring maps without decoding their splats.
+export async function loadDoorways({ placed, store, nav, floors }, scenes) {
+  const targets = new Map();
+  const doors = placed.filter((p) => p.connection?.action &&
+    sceneTransfer(p, store.sceneId) && walkablePin(nav, floors, p) &&
+    scenes.some((s) => s.id === p.connection.scene));
+  async function read(id) {
+    const next = await loadManifest(id);
+    const [grid, places] = await Promise.all([loadNav(next), fetchJson(`${next.base}/pois.json`, 'Places')]);
+    return { nav: grid, floors: next.floors, splats: next.splats, places };
+  }
+  const links = await Promise.all(doors.map(async (door) => {
+    const id = door.connection.scene;
+    if (!targets.has(id)) targets.set(id, read(id));
+    try {
+      return doorDirectory(door, await targets.get(id));
+    } catch {
+      // A missing neighbour must not prevent a walk to the local entrance.
+      return null;
+    }
+  }));
+  return links.filter(Boolean);
 }
 
 /** Download a file as bytes, reporting real byte progress. total is 0 when unknown. */

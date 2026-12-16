@@ -74,6 +74,7 @@ export class ArNavigation {
     this.picker = new ArPicker(place => {
       this.note = '';
       this.selected = place;
+      this.clearTarget();
       this.showStep();
     });
     $('ar-place').addEventListener('click', () => this.picker.open(this));
@@ -85,7 +86,8 @@ export class ArNavigation {
     if (this.session) return;
     this.destination = destination;
     $('ar-dest').textContent = destination.name;
-    $('ar-card').hidden = $('ar-floor').hidden = $('ar-look').hidden = true;
+    $('ar-card').hidden = false;
+    for (const id of ['ar-phase', 'ar-route', 'ar-step', 'ar-actions', 'ar-target', 'ar-finder']) $(id).hidden = true;
     $('ar-lost').hidden = false;
     $('ar-lost').textContent = 'Starting the camera…';
     $('ar-exit').disabled = true;
@@ -119,18 +121,29 @@ export class ArNavigation {
       return;
     }
     if (this.session !== session) return;
-    $('ar-card').hidden = false;
+    $('ar-actions').hidden = false;
     this.T = null;
     this.route = null;
     this.lastPos = null;
     this.viewer = this.orientation = this.hit = null;
     this.lost = true;
+    this.startFloor = 0; // WebXR local-floor is at the level where this session began.
     this.heights = [];
-    this.floorY = null;
     const { x, y, z } = this.way.player.pos; // where the 3D view stands: usually the entrance
     this.startGuess = [x, y, z];
     this.places = this.way.placed;
     this.setPhase('here');
+    session.addEventListener('visibilitychange', () => {
+      if (this.session === session && session.visibilityState !== 'visible') this.pauseTracking();
+    });
+    // A reset can change the axes under every existing mark. Wait for a new pose and pair.
+    this.space.addEventListener('reset', () => {
+      if (this.session !== session) return;
+      this.pauseTracking();
+      this.T = null;
+      this.startFloor = 0;
+      this.setPhase('here', 'Tracking restarted. Confirm your current place and mark a second place again.');
+    });
     this.renderer.setAnimationLoop((time, frame) => this.frame(time, frame));
   }
 
@@ -189,9 +202,9 @@ export class ArNavigation {
     this.phase = phase;
     this.note = note;
     if (phase === 'here') {
+      if (this.T && this.lastPos) this.startFloor = this.lastPos[1] - this.T.t[1];
       this.startGuess = this.lastPos ?? this.startGuess;
       this.lastPos = null;
-      this.floorY = null;
       this.marks = [];
       this.heights = [];
       this.T = null;
@@ -211,7 +224,7 @@ export class ArNavigation {
     $('ar-place').hidden = $('ar-mark').hidden = !this.selected;
     $('ar-place').disabled = $('ar-change').hidden = this.choices.length < 2;
     $('ar-mark').textContent = phase === 'here' ? "I'm here" : 'Mark';
-    $('ar-mark').disabled = false;
+    this.clearTarget();
     if (phase !== 'guide') this.showLook(null);
     $('ar-realign').hidden = phase !== 'guide';
     $('ar-restart').hidden = phase !== 'realign' && phase !== 'point';
@@ -220,7 +233,7 @@ export class ArNavigation {
     this.checkButton.hidden = !cancel;
     $('ar-count').textContent = phase === 'here' ? '1 of 2' : phase === 'point' ? '2 of 2' : '';
     $('ar-title').textContent = {
-      here: 'Confirm your start', point: 'Set your direction',
+      here: 'Confirm your start', point: 'Second place',
       check: 'Check position', realign: 'Realign', guide: '',
     }[phase];
     $('ar-phase').hidden = phase === 'guide';
@@ -241,15 +254,15 @@ export class ArNavigation {
       $('ar-place-label').textContent = `${action} · ${this.way.floorName(place.floor)}`;
       $('ar-current').textContent = place.name;
     }
-    const from = this.phase === 'point' ? this.marks[0].place.position : this.lastPos;
-    const d = place && from ? Math.hypot(place.position[0] - from[0], place.position[2] - from[2]) : null;
-    const away = d === null ? '' : d < 1.5 ? ', next to you' : `, about ${metres(d)} away`;
+    const from = this.phase === 'point' ? this.marks[0].model : null;
+    const away = place && from
+      ? `, about ${metres(Math.hypot(place.position[0] - from[0], place.position[2] - from[2]))} from your start` : '';
     const seen = place && from && inSight(this.nav, from, place.position);
     const steps = {
-      here: 'Choose where you’re standing. Aim at the floor by your feet.',
-      point: `${seen ? 'Find' : 'Walk to'} ${place?.name ?? 'a second place'}${away}. Centre the white ring on the floor there.`,
-      realign: 'Aim at the chosen spot on the floor. Mark moves the arrows back into place.',
-      check: 'Aim at the chosen spot on the floor. Mark measures drift without moving the arrows.',
+      here: 'Stand at the place shown below. Tap Change if needed. Aim down by your feet.',
+      point: `${seen ? 'Find' : 'Walk to'} ${place?.name ?? 'a second place'}${away}. Aim down nearby.`,
+      realign: 'Mark a known floor point to shift the arrows back into place.',
+      check: 'Mark a different spot to measure the error. The arrows won’t move.',
       guide: '',
     };
     $('ar-step').textContent = this.places.length ? this.note || steps[this.phase]
@@ -262,22 +275,17 @@ export class ArNavigation {
     if (!this.viewer) return null;
     const [x, y, z] = this.viewer;
     if (this.hit && Math.hypot(this.hit[0] - x, this.hit[2] - z) < 1) return this.hit.slice();
-    return [x, this.floorY ?? y - HAND, z];
+    return [x, y - HAND, z];
   }
 
   mark() {
     const place = this.selected;
     if (!place) return;
     const phone = this.phase === 'here' ? this.feet() : this.hit?.slice();
-    if (!phone || this.lost) {
-      $('ar-step').textContent = this.phase === 'here'
-        ? 'Tracking is not ready yet. Point the phone at the floor and move it slowly.'
-        : 'No floor under the ring yet. Point the phone at the floor and move it slowly.';
-      return;
-    }
+    if (!phone || this.lost) return;
     if (this.phase === 'check') {
       const [x, y, z] = toModel(this.T, phone);
-      if (!this.canCheck(place) || this.floorOf(y) !== place.floor) {
+      if (!this.canCheck(place) || this.floorOf(y) !== place.floor || Math.abs(y - place.position[1]) > FLOOR_TOLERANCE) {
         $('ar-step').textContent = 'Choose a different spot on this floor or go back to realign.';
         return;
       }
@@ -308,18 +316,24 @@ export class ArNavigation {
       this.showStep();
       return;
     }
-    if (this.floorY !== null || this.phase !== 'here') this.heights.push(this.viewerY - phone[1]);
-    this.marks.push({ place, model: place.position, phone });
-    if (this.marks.length < 2) {
+    const mark = { place, model: place.position, phone };
+    if (this.phase === 'here') {
+      if (this.hit) this.heights.push(this.viewerY - phone[1]);
+      this.marks.push(mark);
       this.setPhase('point');
       return;
     }
-    const fit = align(this.marks);
+    const fit = align([this.marks[0], mark]);
     const problem = checkMarks(fit);
     if (problem) {
-      this.setPhase('here', problem);
+      // A bad second tap shouldn't send the visitor all the way back to the start.
+      this.note = problem;
+      this.clearTarget();
+      this.showStep();
       return;
     }
+    this.heights.push(this.viewerY - phone[1]);
+    this.marks.push(mark);
     this.T = fit;
     this.setTransform();
     this.setPhase('guide');
@@ -360,43 +374,65 @@ export class ArNavigation {
     $('ar-realign').disabled = this.lost;
     this.checkButton.disabled = this.lost && this.phase === 'guide';
     if (this.lost) $('ar-lost').textContent = this.viewer
-      ? 'Tracking paused. Stop and aim at the floor.' : 'Move the phone slowly to find the floor.';
+      ? 'Tracking paused. Stop walking. Keep a door frame in view and move the phone slowly from side to side.'
+      : 'Stand still. Move the phone slowly from side to side with a doorway and floor in view.';
     if (!guide) this.showLook(null);
+  }
+
+  pauseTracking() {
+    this.lost = true;
+    this.arrived = false;
+    if (this.phase === 'guide') $('ar-step').hidden = true;
+    this.clearTarget();
+    this.updateVisibility();
   }
 
   frame(time, frame) {
     // setAnimationLoop after setSession also restarts three's window loop, which calls in without an XR frame.
     if (!frame) return;
-    const wasLost = this.lost;
-    const pose = frame.getViewerPose(this.space);
-    if (pose) {
-      const p = pose.transform.position;
+    const visibility = this.session?.visibilityState;
+    const pose = (!visibility || visibility === 'visible') && frame.getViewerPose(this.space);
+    const p = pose && pose.transform.position;
+    if (p && !pose.emulatedPosition && Number.isFinite(p.x + p.y + p.z)) {
       this.viewer = [p.x, p.y, p.z];
       this.viewerY = p.y;
       this.orientation = pose.transform.orientation;
-      this.lost = Boolean(pose.emulatedPosition);
-    } else {
-      this.lost = true;
-    }
-    if (this.lost !== wasLost) {
-      this.arrived = false;
-      if (this.lost && this.phase === 'guide') $('ar-step').hidden = true;
-      this.updateVisibility();
-    }
-    this.updateHit(frame);
-    if (this.phase !== 'guide') this.markReady();
-    if (this.T && !this.lost && this.phase !== 'check') this.guide(time);
+      if (this.lost) {
+        this.lost = false;
+        this.updateVisibility();
+      }
+      if (this.phase !== 'guide') {
+        this.updateHit(frame);
+        this.markReady();
+      }
+      if (this.T && this.phase !== 'check') this.guide(time);
+    } else if (!this.lost) this.pauseTracking();
     this.renderer.render(this.scene, this.camera);
   }
 
-  /** The mark button says what it is waiting for, so a tap never lands before tracking or the ring is ready. */
+  clearTarget() {
+    this.hit = null;
+    this.reticle.visible = false;
+    this.markReady();
+  }
+
+  /** Keep the button name stable. Tracking the phone and finding a floor are separate tasks. */
   markReady() {
     const here = this.phase === 'here';
-    const ready = here ? Boolean(this.viewer) && !this.lost : Boolean(this.hit);
-    const label = ready ? (here ? "I'm here" : 'Mark') : here ? 'Finding position…' : 'Find floor…';
+    const active = this.selected && !this.lost && this.viewer;
+    const ready = Boolean(active && (here || this.hit));
     const button = $('ar-mark');
-    if (button.textContent !== label) button.textContent = label;
     if (button.disabled === ready) button.disabled = !ready;
+    const target = $('ar-target');
+    const show = Boolean(active && !here);
+    const scan = show && !ready;
+    if (target.hidden === show) target.hidden = !show;
+    if ($('ar-finder').hidden === scan) $('ar-finder').hidden = !scan;
+    if (show) {
+      const hint = scan ? 'Sweep over a floor seam until the white ring appears.'
+        : 'Tap Mark when the ring is on the exact spot.';
+      if (target.textContent !== hint) target.textContent = hint;
+    }
   }
 
   direction(kind) {
@@ -434,16 +470,22 @@ export class ArNavigation {
     return Boolean(text);
   }
 
-  /** The floor point under the ring: an upward-facing hit at least 40 cm below the phone. */
+  /** An upward-facing surface also needs to match the selected landmark's floor height. */
   updateHit(frame) {
     this.hit = null;
-    const marking = this.phase !== 'guide';
-    if (marking && frame && this.hitSource && !this.lost) {
+    if (this.selected && this.hitSource) {
+      const first = this.marks[0];
+      const expectedY = this.T ? this.selected.position[1] - this.T.t[1]
+        : first ? first.phone[1] + this.selected.position[1] - first.model[1] : this.startFloor ?? 0;
       for (const result of frame.getHitTestResults(this.hitSource)) {
-        const m = result.getPose(this.space)?.transform.matrix;
-        if (!m || m[5] < 0.85 || this.viewerY - m[13] < 0.4) continue;
+        const pose = result.getPose(this.space);
+        if (!pose || pose.emulatedPosition) continue;
+        const m = pose.transform.matrix;
+        if (!Number.isFinite(m[5] + m[12] + m[13] + m[14])) continue;
+        if (m[5] < 0.85 || this.viewerY - m[13] < 0.4) continue;
+        if (Math.abs(m[13] - expectedY) > FLOOR_TOLERANCE) continue;
+        if (this.phase === 'here' && Math.hypot(m[12] - this.viewer[0], m[14] - this.viewer[2]) >= 1) continue;
         this.hit = [m[12], m[13], m[14]];
-        if (this.phase !== 'check') this.floorY = m[13];
         this.reticle.matrix.fromArray(m);
         this.reticle.matrixWorldNeedsUpdate = true;
         break;
@@ -485,7 +527,8 @@ export class ArNavigation {
       const transfer = this.way.transfer;
       this.direction(transfer ? '' : 'arrived');
       $('ar-detail').textContent = transfer?.instruction ?? 'You have arrived';
-      $('ar-cue').textContent = transfer ? 'Exit AR, then realign on the other side.' : '';
+      $('ar-cue').textContent = transfer?.doorway ? 'Exit AR at the door. Cross and realign.'
+        : transfer ? 'Exit AR, then realign on the other side.' : '';
       return;
     }
     // The last bend or an entire crossing to another door can fit before the first regular chevron.

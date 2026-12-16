@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { NavGrid } from '../src/nav.js';
-import { sceneTransfer } from '../src/transfers.js';
+import { doorDirectory, sceneTransfer } from '../src/transfers.js';
 import { PoiStore, doorChecked, placePhoto, walkablePin } from '../src/pois.js';
 import { readPlanFit } from '../src/plan-fit.js';
 import { Router } from '../src/route.js';
@@ -41,7 +41,9 @@ try {
   if (placed.length < 2) throw new Error('Place at least two destinations before checking routes.');
 
   const lifts = new Map();
+  const doors = [];
   for (const poi of placed) {
+    if (poi.entryYaw != null && !Number.isFinite(poi.entryYaw)) throw new Error(`Invalid entry heading at "${poi.name}".`);
     if (poi.photo != null && (!placePhoto('scene', poi.photo) || !statSync(resolve(scene, 'photos', poi.photo)).size)) {
       throw new Error(`Check the photo for "${poi.name}".`);
     }
@@ -53,6 +55,23 @@ try {
       const other = JSON.parse(readFileSync(resolve(scene, '..', c.scene, 'pois.json')));
       for (const id of [c.entry, c.poi].filter(Boolean)) {
         if (!other.some((p) => p.id === id && p.position)) throw new Error(`Missing "${id}" in "${c.scene}".`);
+      }
+      if (c.action) {
+        const target = (file) => readFileSync(resolve(scene, '..', c.scene, file));
+        const { floors, nav: grid } = JSON.parse(target('manifest.json'));
+        const buffer = target(grid.file);
+        const otherNav = new NavGrid(grid, new Int16Array(buffer.buffer, buffer.byteOffset, buffer.length / 2));
+        const door = doorDirectory(poi, { places: other, nav: otherNav, floors });
+        if (!door) throw new Error(`Check the receiving entrance and destination for "${poi.name}" in "${c.scene}".`);
+        const otherRouter = new Router(otherNav, floors);
+        const entry = other.find((p) => p.id === c.entry);
+        for (const goal of door.goals) {
+          const leg = otherRouter.find(entry.position, goal.position);
+          if (!leg.exact || checkPath(otherNav, leg.points)) {
+            throw new Error(`No clear path from "${entry.name}" to "${goal.name}" in "${c.scene}".`);
+          }
+        }
+        doors.push({ from: poi.id, scene: c.scene, entry: c.entry, destinations: door.goals.length });
       }
     }
     if (poi.lift != null) {
@@ -80,6 +99,7 @@ try {
     doorsToCheck: placed.filter((p) => (p.capture_mark || flagged.has(p.id)) && !doorChecked(p))
       .map((p) => ({ id: p.id, name: p.name, floor: manifest.floors[p.floor].name })),
     placedPois: placed.length,
+    ...(doors.length ? { doors } : {}),
     pairs: placed.length * (placed.length - 1),
     crossFloorPairs: 0,
     reached: 0,

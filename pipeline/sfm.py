@@ -1,7 +1,7 @@
 """Stage 2: recover camera poses and a sparse point cloud with COLMAP, then undistort.
 
 Matching has two parts:
-  * sequential: each frame against its next 20 frames (plus quadratic jumps), which follows the walk;
+  * sequential: nearby frames in filename order, with COLMAP's quadratic spacing for longer jumps;
   * loop closure: every 5th frame is looked up in an image-retrieval index against the whole walk, so a
     place seen again later is tied back to its first visit. Without the index, every Nth frame is matched
     against every other Nth frame instead.
@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pycolmap
 
+import camera_groups
 from common import NO_GEOMETRY, colmap, log, no_geometry, read_json, remove, run, vocab_tree, write_json
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png"}
@@ -108,12 +109,14 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--images", type=Path, required=True, help="folder of frames, sorted by name in filming order")
     ap.add_argument("--work", type=Path, required=True, help="working folder for the database, models and logs")
-    ap.add_argument("--overlap", type=int, default=20, help="sequential neighbours matched per frame (default 20)")
+    ap.add_argument("--overlap", type=int, default=20, help="COLMAP sequential overlap with quadratic spacing (default 20)")
     ap.add_argument("--loop-every", type=int, default=15, help="keyframe spacing for loop closure without the index (default 15)")
     ap.add_argument("--max-features", type=int, default=8192)
     ap.add_argument("--train-every", type=int, default=1, help="undistort every Nth placed frame for training (default 1)")
     ap.add_argument("--train-max", type=int, default=0, help="most frames undistorted for training (default 0, no cap)")
     ap.add_argument("--frames-json", type=Path, required=True, help="frames.json; its frames carry floor/stairs folders")
+    ap.add_argument("--camera-groups", help="one number per video in frames.json order, e.g. 1,1,2. "
+                    "Repeat a number for the same lens and zoom. Default: one shared calibration")
     ap.add_argument("--reuse-matches", action="store_true",
                     help="map again from the features and matches in the existing database.db")
     ap.add_argument("--map-every", type=int, default=1,
@@ -129,30 +132,42 @@ def main():
     names = sorted(p.name for p in args.images.iterdir() if p.suffix.lower() in IMAGE_EXT)
     if len(names) < 10:
         raise SystemExit(f"Only {len(names)} images in {args.images}; need at least 10.")
+    frames = read_json(args.frames_json)
+    try:
+        labels = camera_groups.parse(args.camera_groups, len(frames.get("videos", [])))
+        groups = camera_groups.partition(labels, frames["frames"], names)
+    except ValueError as exc:
+        ap.error(str(exc))
     reuse = args.reuse_matches
     if reuse and not db.exists():
         raise SystemExit(f"--reuse-matches: there is no {db}")
+    if reuse:
+        check_database(db, names, groups)
     for old in ([] if reuse else [db]) + [w / "sparse", w / "scene"]:
         remove(old)
     t0 = time.time()
     c = colmap()
     problems = []
     if reuse:
-        check_database(db, names)
         log("Reusing the features and matches in the existing database")
     else:
-        match(c, db, args, names, w, logf, problems)
+        match(c, db, args, names, w, logf, problems, frames, groups)
     mapping(c, db, args, names, w, logf, t0, problems)
 
 
-def check_database(db_path, names):
-    """The saved matches must be of exactly these frames."""
+def check_database(db_path, names, groups):
+    """Compare which images share a camera. COLMAP assigns its own camera IDs."""
     import sqlite3
     link = sqlite3.connect(db_path)
-    saved = {n for (n,) in link.execute("SELECT name FROM images")}
-    link.close()
-    if saved != set(names):
+    try:
+        saved = dict(link.execute("SELECT name, camera_id FROM images"))
+    finally:
+        link.close()
+    if saved.keys() != set(names):
         raise SystemExit(f"--reuse-matches: the database is of other frames ({len(saved)} in it, {len(names)} here)")
+    split_group = any(len({saved[n] for n in group}) != 1 for group in groups.values())
+    if split_group or len(set(saved.values())) != len(groups):
+        raise SystemExit("--reuse-matches: the camera groups have changed. Run again without --reuse-matches.")
 
 
 def feature_images(images, names, out):
@@ -177,19 +192,32 @@ def feature_images(images, names, out):
     return dark
 
 
-def match(c, db, args, names, w, logf, problems):
+def extract_features(c, db, args, feats, groups, w, logf):
+    # Each invocation creates its own camera and rig in the same database. Matching still sees the whole walk.
+    cmd = [c, "feature_extractor", "--database_path", db, "--image_path", feats,
+           "--ImageReader.single_camera", 1, "--ImageReader.camera_model", "OPENCV",
+           "--FeatureExtraction.type", "SIFT", "--SiftExtraction.max_num_features", args.max_features] + EXTRACT_CPU
+    if args.masks:
+        cmd += ["--ImageReader.mask_path", args.masks]
+    if len(groups) == 1:
+        run(cmd, logf)
+        return
+    for label, members in groups.items():
+        path = w / f"camera_{label}.txt"
+        path.write_text("\n".join(members) + "\n", encoding="utf-8")
+        log(f"Camera group {label}: extracting features from {len(members)} frames")
+        run(cmd + ["--image_list_path", path], logf)
+
+
+def match(c, db, args, names, w, logf, problems, frames, groups):
     feats = w / "feature_images"
     dark = feature_images(args.images, names, feats)
     log(f"Features for {len(names)} images ({dark} dark frames contrast-equalised for matching only)")
-    run([c, "feature_extractor", "--database_path", db, "--image_path", feats,
-         "--ImageReader.single_camera", 1, "--ImageReader.camera_model", "OPENCV",
-         "--FeatureExtraction.type", "SIFT", "--SiftExtraction.max_num_features", args.max_features] + EXTRACT_CPU
-        + (["--ImageReader.mask_path", args.masks] if args.masks else []), logf)
+    extract_features(c, db, args, feats, groups, w, logf)
 
     sequential(c, db, args, names, w, logf)
     from arcore import loop_pairs
     present = set(names)
-    frames = read_json(args.frames_json)
     try:
         revisits = [p for p in loop_pairs(frames) if p[0] in present and p[1] in present]
     except (OSError, ValueError, KeyError, TypeError) as exc:

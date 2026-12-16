@@ -79,6 +79,9 @@ def configure_resume(args, videos, width, survey):
     for video in videos:
         poses = video.with_name(video.stem + "_poses.csv")
         stamps.append(poses.stat().st_mtime_ns if poses.exists() else None)
+    if args.camera_groups:
+        # Part of the feature key, so --reuse-matches cannot reuse another lens assignment.
+        stamps.append({"camera_groups": args.camera_groups})
     args.settings = {
         "frames": [p.stat().st_mtime_ns for p in videos] + args.sections,
         "sfm": [args.people, stamps, os.environ.get("NAMMA_COLMAP_CPU") == "1", args.map_every, args.train_max],
@@ -86,6 +89,15 @@ def configure_resume(args, videos, width, survey):
         "train": [args.steps, args.cap_max, args.data_factor, args.patch_size, args.grid],
         "export": [args.id, args.name, 2],  # v2 splits the filmed path at camera jumps
     }
+    # Preserve the cache keys of unmodified release kits.
+    if "stepped_floor" in survey:
+        args.settings["align"]["stepped_floor"] = survey["stepped_floor"]
+    if args.train_every is not None:
+        args.settings["sfm"].append(args.train_every)
+    if args.schedule_steps != 30000:
+        args.settings["train"].append(args.schedule_steps)
+    if args.max_spz_mb != 80:
+        args.settings["export"].append(args.max_spz_mb)
     redo = [s for s in (args.redo, saved.get("redo")) if s]
     redo.extend(s for s, v in args.settings.items() if s in previous and previous[s] != v)
     old = args.work / "frames.json"
@@ -987,6 +999,13 @@ def main():
     ap.add_argument("--dense", action="append", metavar="VIDEO=START-END@FPS",
                     help="a stretch of one video sampled at a higher rate (see frames.py); repeatable")
     ap.add_argument("--steps", type=int, default=30000)
+    ap.add_argument("--schedule-steps", type=int, default=30000,
+                    help="training schedule length for a fresh run. Keep fixed when resuming")
+    ap.add_argument("--camera-groups", help="one lens number per source video in input order. "
+                    "Use 1,1,2 for two clips from one lens and a third from another. Default: one lens")
+    ap.add_argument("--train-every", type=int,
+                    help="keep every Nth registered image before validation holdout. Default targets 3 fps")
+    ap.add_argument("--max-spz-mb", type=int, default=80, help="size budget per storey for web export in decimal MB")
     ap.add_argument("--cap-max", type=int, default=1500000, help="Gaussian budget (1.5M for 24 GB, 400k for 6 GB)")
     ap.add_argument("--train-max", type=int, default=0,
                     help="most frames kept for training across all floors (default 0: no cap, every frame at the "
@@ -1022,13 +1041,17 @@ def main():
         ap.error("--id must be a scene name using letters, digits, underscores, dots or hyphens")
     if not math.isfinite(args.fps) or args.fps <= 0 or args.map_tries < 1 or args.map_every is not None and args.map_every < 1:
         ap.error("--fps, --map-tries and --map-every must be positive")
+    if args.schedule_steps < 1 or args.max_spz_mb < 1 or (args.train_every is not None and args.train_every < 1):
+        ap.error("--schedule-steps, --max-spz-mb and --train-every must be positive")
     if args.steps < 1 or args.cap_max < 4 or args.data_factor < 1 or args.train_max < 0 or (args.patch_size or 0) < 0:
         ap.error("training needs positive steps and data factor, at least four Gaussians and nonnegative frame and patch limits")
     if args.floor_to_floor is not None and (not math.isfinite(args.floor_to_floor) or args.floor_to_floor <= 0):
         ap.error("--floor-to-floor must be a positive height in metres")
     from folders import sections
+    from camera_groups import parse as parse_groups
     try:
         named = {Path(p): sections(Path(p)) for p, _ in video_inputs(args.videos)}
+        args.camera_groups = parse_groups(args.camera_groups, len(named))
     except (ValueError, OSError) as exc:
         ap.error(str(exc))
     if unnamed := [p.name for p, rows in named.items() if not rows[0][2]]:
@@ -1070,8 +1093,10 @@ def main():
             f"{worst / 60:.1f} h for {args.map_tries} mapping attempts. "
             "Based on hostel defaults, excluding optional stages and training retries.")
     sfm_cmd = ["sfm", "--images", images, "--work", w / "sfm", "--map-every", args.map_every, "--frames-json", old]
+    if args.camera_groups:
+        sfm_cmd += ["--camera-groups", ",".join(map(str, args.camera_groups))]
     sfm_cmd += (["--max-features", 4096] if args.check else
-                ["--train-every", max(1, round(args.fps / TRAIN_FPS)), "--train-max", args.train_max])
+                ["--train-every", args.train_every or max(1, round(args.fps / TRAIN_FPS)), "--train-max", args.train_max])
     sfm_cmd += ["--reuse-matches"] if args.reuse_matches else []
     sfm_report = w / "sfm" / "sfm_report.json"
     if not args.check and not forced(args, "sfm"):
@@ -1116,6 +1141,8 @@ def main():
     # Until the survey sets the scale, poses need only be roughly metric.
     align_cmd = ["align", "--scene", scene, "--camera-height", PROVISIONAL_HEIGHT, "--frames-json", old,
                  "--levels-from-cameras"]
+    if args.measurements and "stepped_floor" in survey:
+        align_cmd += ["--measurements", args.measurements.resolve()]
     if args.check:
         stage("sfm", args, sfm_report, sfm_cmd)
         stage("align", args, scene / "alignment.json", align_cmd)
@@ -1123,6 +1150,8 @@ def main():
             raise SystemExit(5)
         return
     train_args = ["--steps", args.steps, "--cap-max", args.cap_max, "--data-factor", args.data_factor, "--lpips", "off"]
+    if args.schedule_steps != 30000:
+        train_args += ["--schedule-steps", args.schedule_steps]
     if args.patch_size is not None:
         train_args += ["--patch-size", args.patch_size]
     if args.grid:
@@ -1151,7 +1180,7 @@ def main():
     staged = w / "stage" / "public" / "scenes" / args.id
     stage("export", args, staged / "manifest.json",
           ["export", *splats, "--scene", scene, "--nav", w / "nav", "--id", args.id, "--name", args.name or args.id,
-           "--viewer", w / "stage"])
+           "--viewer", w / "stage", "--max-spz-mb", args.max_spz_mb])
 
     walk, checks, rejected = check_export(args, staged)
     sfm = read_json(w / "sfm" / "sfm_report.json")

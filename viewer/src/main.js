@@ -10,7 +10,7 @@ import { loadPlanFit, loadPlanImage } from './plan-fit.js';
 import { FrameStats } from './stats.js';
 import { PRESETS, ORDER, detectPreset, describeGpu, pixelRatio } from './quality.js';
 import { loadSettings, saveSettings } from './settings.js';
-import { ViewerError, resolveSceneId, loadSceneList, loadManifest, loadNav, fetchBytes } from './scene.js';
+import { ViewerError, resolveSceneId, loadSceneList, loadManifest, loadNav, loadDoorways, fetchBytes } from './scene.js';
 import { $, showScreen, setLoading, showError, toast, flashFloor, mb } from './ui.js';
 import { PoiStore } from './pois.js';
 import { NavigationUi } from './navigation-ui.js';
@@ -18,6 +18,7 @@ import { Wayfinding } from './wayfinding.js';
 import { ArNavigation, arSupported } from './ar.js';
 import { alignmentPair } from './ar-places.js';
 import { Guide } from './guide.js';
+import { handOff, nextDoor, stopWarmup, takeModel, warmDoor } from './door-cache.js';
 
 const params = new URLSearchParams(location.search);
 const DEBUG = params.get('debug') === '1';
@@ -55,11 +56,35 @@ let canOpenAr = false;
 let guide = null; // "Guide me": walks the route hands-free until the visitor moves, looks or clears it
 let guideLook = 0; // px of mouse or touch look since the guide started; a deliberate look takes over
 let guideStuck = 0; // s the guided walker has pressed forward without moving
+let released = false;
+let warmAfter = Infinity;
 
 boot().catch(fatal);
 window.addEventListener('unhandledrejection', (e) => state === 'loading' && fatal(e.reason));
 window.addEventListener('error', (e) => state === 'loading' && fatal(e.error ?? new Error(e.message)));
 $('error-reload').addEventListener('click', () => location.reload());
+window.addEventListener('pagehide', releaseScene);
+window.addEventListener('pageshow', () => { if (released) location.reload(); });
+
+function releaseScene() {
+  if (!renderer || released) return;
+  released = true;
+  stopWarmup();
+  renderer.setAnimationLoop(null);
+  window.removeEventListener('resize', onResize);
+  wayfinding?.worker?.terminate();
+  for (const group of [wayfinding?.routeGroup, wayfinding?.walkGroup]) {
+    for (const line of group?.children ?? []) line.geometry.dispose();
+    group?.children[0]?.material.dispose();
+  }
+  spark?.dispose();
+  for (const m of meshes) m?.dispose();
+  meshes.length = floorLoads.length = 0;
+  mesh = null;
+  scene?.clear();
+  renderer.dispose();
+  renderer.forceContextLoss();
+}
 
 function fatal(err) {
   console.error('[viewer]', err);
@@ -74,12 +99,16 @@ function fatal(err) {
 /* ------------------------------------------------------------------ boot */
 
 async function boot() {
+  const entryId = TOUR ? null : params.get('entry');
+  const crossing = entryId !== null && params.get('door') === '1';
+  $('loading').classList.toggle('crossing', crossing);
   setLoading({ text: 'Starting…', fraction: null, ready: false });
   createRenderer();
 
   const id = await resolveSceneId(params);
   manifest = await loadManifest(id);
-  loadSceneList().then((list) => showSceneList(list, id));
+  const sceneList = loadSceneList();
+  sceneList.then((list) => showSceneList(list, id));
   const optionalList = (file) => fetch(`${manifest.base}/${file}`)
     .then((r) => r.ok ? r.json() : [])
     .then((data) => Array.isArray(data) ? data : [])
@@ -90,9 +119,7 @@ async function boot() {
   const planRequest = loadPlanFit(manifest);
   const suggestionsRequest = EDIT && optionalList('suggestions.json');
   const namesRequest = EDIT && optionalList('place_names.json');
-  setLoading({ name: manifest.name, text: 'Downloading…', fraction: 0 });
-
-  const entryId = TOUR ? null : params.get('entry');
+  setLoading({ name: crossing ? `Opening ${manifest.name}` : manifest.name, text: 'Opening model…', fraction: null });
   const entry = entryId === null ? null : (await storeRequest).shipped.get(entryId);
   if (entryId !== null && !entry?.position) {
     throw new ViewerError('Entrance unavailable', 'This entrance is missing from the published map. Check the link.');
@@ -105,14 +132,14 @@ async function boot() {
     prepareFloor(first, (loaded, total) => setLoading({
       text: total ? `${mb(loaded)} of ${mb(total)} MB` : `${mb(loaded)} MB`,
       fraction: total ? Math.min(loaded / total, 1) : null,
-    })),
+    }), crossing),
   ]);
   nav = loadedNav;
   walkway = Array.isArray(walked?.points) ? walked.points : [];
   if (TOUR && walkway.length > 1) tour = walked;
   document.body.classList.toggle('can-edit', EDIT && !tour);
 
-  setLoading({ text: 'Preparing scene…', fraction: null });
+  setLoading({ text: 'Drawing the scene…', fraction: null });
   player = new Player({ nav, eyeHeight: manifest.eyeHeight, spawn: manifest.spawn });
   if (entry) {
     const [x, y, z] = start;
@@ -120,6 +147,7 @@ async function boot() {
         nav.stand(x, z, y, 0, 0) !== y || !player.teleport(x, y, z)) {
       throw new ViewerError('Entrance unavailable', `${entry.name} is not on walkable ground on its floor.`);
     }
+    if (Number.isFinite(entry.entryYaw)) player.yaw = entry.entryYaw;
   }
   selectFloor(firstMesh);
   input = new Input({
@@ -152,9 +180,33 @@ async function boot() {
       },
       resume: enterPlay,
       dismiss: () => state === 'playing' && enterPlay(),
+      onCross: async (leg) => {
+        state = 'loading';
+        input.reset();
+        player.stop();
+        $('hud').hidden = true;
+        $('touch').hidden = true;
+        if (navigationUi.open) navigationUi.dialog.close();
+        if (document.pointerLockElement) document.exitPointerLock();
+        $('loading').classList.add('crossing');
+        setLoading({ name: `Opening ${leg.name}`, text: `From ${leg.instruction}`, fraction: null, ready: false });
+        showScreen('loading');
+        await handOff(leg.file);
+      },
     });
     if (suggestionsRequest) suggestionsRequest.then((items) => navigationUi.editor.setSuggestions(items));
     if (namesRequest) namesRequest.then((items) => navigationUi.editor.setPlaceNames(items));
+    if (!EDIT && wayfinding.placed.some((p) => p.connection?.action)) {
+      sceneList.then((list) => loadDoorways(wayfinding, list)).then((doors) => {
+        wayfinding.doors = doors;
+        if (doors.length) lastLevel = null;
+        // A shared link may already have started a walking route to this door.
+        if (wayfinding.destination && !wayfinding.transfer) {
+          wayfinding.transfer = wayfinding.transferFor(wayfinding.destination);
+        }
+        if (navigationUi.open && navigationUi.mode === 'search') navigationUi.renderSearch();
+      });
+    }
   }
   buildMapTabs();
   setupUi();
@@ -188,16 +240,24 @@ async function boot() {
   const later = manifest.splats.map((_, i) => i).filter((i) => i !== first)
     .sort((a, b) => Math.abs(a - first) - Math.abs(b - first));
   const startText = later.length && !wanted ? `${manifest.floors[first].name} ready. Loading other floors…` : ready;
-  setLoading({ text: startText, fraction: 1, ready: true });
+  $('loading').classList.remove('crossing');
+  setLoading({ name: manifest.name, text: startText, fraction: 1, ready: true });
   if (DEBUG) exposeDebug();
+  // The visitor already chose Enter or Exit at the doorway. A direct link still has a Start screen.
+  if (crossing && (!wanted || linkedPlace)) {
+    enterPlay(false);
+    flashFloor(manifest.name);
+    if (!IS_TOUCH) toast(NO_LOCK ? 'Drag to look around.' : 'Drag to look around. Click the view for mouse control.');
+  }
   // Avoid competing with the initial download. A jump can request a later floor immediately.
   for (const i of later) {
-    if (state === 'error') break;
+    if (released || state === 'error') break;
     if (!meshes[i]) await prepareFloor(i).catch(() => { floorLoads[i] = null; }); // retry on demand
   }
   if (state === 'menu' && later.length && !wanted) {
     setLoading({ text: later.every((i) => meshes[i]) ? ready : 'Some floors will retry when you visit them.' });
   }
+  if (params.get('preload') !== '0') warmAfter = performance.now() + 1000;
 }
 
 /** Links to the other published scenes on the start and pause screens; hidden with only one. */
@@ -227,6 +287,7 @@ function createRenderer() {
   }
   renderer.setClearColor(0x0b0d11, 1);
   renderer.domElement.addEventListener('webglcontextlost', (e) => {
+    if (released) return;
     e.preventDefault();
     fatal(new ViewerError('Graphics reset', 'The browser reset the graphics card. Reload the page to continue.'));
   });
@@ -237,9 +298,13 @@ function createRenderer() {
   window.addEventListener('resize', onResize);
 }
 
-function prepareFloor(i, progress = () => {}) {
+function prepareFloor(i, progress = () => {}, crossing = false) {
   const file = manifest.splats[i];
-  return floorLoads[i] ??= fetchBytes(file.url, `The scene file (${file.name})`, progress).then(async (bytes) => {
+  const read = async () => (crossing && await takeModel(file.url)) ||
+    fetchBytes(file.url, `The scene file (${file.name})`, progress);
+  return floorLoads[i] ??= read().then(async (bytes) => {
+    if (released) return;
+    if (!player) setLoading({ text: 'Preparing the 3D view…', fraction: null });
     try {
       const m = new SplatMesh({
         fileBytes: bytes,
@@ -248,6 +313,7 @@ function prepareFloor(i, progress = () => {}) {
         lodAbove: 1_000_000, // small scenes render faster without the LoD tree
       });
       await m.initialized;
+      if (released) return m.dispose();
       if (!m.numSplats && !m.packedSplats?.lodSplats?.numSplats) throw new Error('Empty splat file');
       m.quaternion.fromArray(manifest.splatQuaternion);
       m.visible = false;
@@ -333,7 +399,7 @@ function startLoop() {
   last = performance.now();
   renderer.setAnimationLoop(frame);
   document.addEventListener('visibilitychange', () => {
-    if (state === 'error' || arActive) return;
+    if (released || state === 'error' || arActive) return;
     if (document.hidden) renderer.setAnimationLoop(null);
     else {
       last = performance.now();
@@ -341,6 +407,19 @@ function startLoop() {
       renderer.setAnimationLoop(frame);
     }
   });
+}
+
+function warmNeighbour(now) {
+  if (now < warmAfter || !wayfinding?.doors.length) return;
+  warmAfter = now + 1000;
+  if (wayfinding.destination) return warmDoor(nextDoor(wayfinding), true);
+  const idle = () => {
+    if (!released && state === 'playing' && !arActive && !navigationUi.open && !wayfinding.destination) {
+      warmDoor(nextDoor(wayfinding, params.get('entry')), false);
+    }
+  };
+  if (window.requestIdleCallback) requestIdleCallback(idle, { timeout: 750 });
+  else setTimeout(idle, 100);
 }
 
 let debugAt = 0;
@@ -360,6 +439,7 @@ function frame(now) {
     freeIfBoxedIn(dt, axes, before);
     updateHud();
     wayfinding?.updateRoute(now);
+    warmNeighbour(now);
     if (guide && !wayfinding?.destination) stopGuide(); // arrived: hand back in the same frame
   }
   player.applyTo(camera);
@@ -499,7 +579,8 @@ function updateHud() {
   const li = minimap.drawSmall(player);
   if (li !== lastLevel) {
     const name = minimap.levels[li].name;
-    $('mini-label').textContent = name;
+    $('mini-label').textContent = wayfinding?.doors.length && !manifest.name.includes(name)
+      ? `${manifest.name} · ${name}` : name;
     if (lastLevel !== null && minimap.levels.length > 1) flashFloor(name);
     lastLevel = li;
   }
@@ -541,7 +622,7 @@ async function requestLock() {
   }
 }
 
-async function enterPlay() {
+async function enterPlay(captureMouse = true) {
   input.reset();
   player.stop();
   state = 'playing';
@@ -559,7 +640,7 @@ async function enterPlay() {
   if (document.pointerLockElement === view) return;
   // Mouse capture can fail after Escape or in an embedded viewer. Keep walking enabled.
   input.dragLook = true;
-  if (NO_LOCK) return;
+  if (NO_LOCK || !captureMouse) return;
   const ok = await requestLock();
   if (!ok && state === 'playing' && !document.pointerLockElement && !navigationUi?.open) {
     toast('Use WASD to move. Drag with the left button to look around.', 5000);
@@ -678,7 +759,7 @@ function renderMapTabs() {
 
 function updatePlaceControls() {
   const places = wayfinding?.placed ?? [];
-  for (const id of ['open-search', 'pause-search', 'wayfinding-hint', 'wayfinding-hint-e', 'wayfinding-start-hint']) {
+  for (const id of ['open-search', 'pause-search', 'wayfinding-hint', 'wayfinding-hint-e', 'wayfinding-start-hint', 'touch-search-hint']) {
     $(id).hidden = !places.length;
   }
   $('opt-labels').closest('label').hidden = !places.length && !wayfinding?.pins.length;
@@ -690,6 +771,9 @@ function updatePlaceControls() {
 function setupUi() {
   updatePlaceControls();
   if (wayfinding) {
+    $('doorway').addEventListener('click', () => {
+      if (state === 'playing' && !arActive && !navigationUi.open) navigationUi.crossDoor();
+    });
     $('route-ar').addEventListener('click', startAr);
     $('route-guide').addEventListener('click', () => (guide ? stopGuide() : startGuide()));
     arSupported().then((ok) => { canOpenAr = ok; updatePlaceControls(); });
@@ -700,7 +784,7 @@ function setupUi() {
     if (state !== 'playing' || navigationUi?.open) return;
     if (document.pointerLockElement === renderer.domElement && wayfinding?.aimed) {
       navigationUi.openInfo(wayfinding.aimed);
-    } else if (!NO_LOCK && lockEverWorked && input.dragLook) {
+    } else if (!NO_LOCK && (lockEverWorked || params.get('door') === '1') && input.dragLook) {
       requestLock();
     }
   });
@@ -799,6 +883,9 @@ function setupUi() {
       navigationUi.openSearch();
     } else if (state === 'playing' && e.code === 'KeyX' && wayfinding?.clear()) {
       e.preventDefault();
+    } else if (state === 'playing' && !arActive && navigationUi && e.code === 'KeyF') {
+      e.preventDefault();
+      navigationUi.crossDoor();
     } else if (state === 'playing' && e.code === 'KeyG' && wayfinding?.destination) {
       e.preventDefault();
       if (guide) stopGuide();

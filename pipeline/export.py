@@ -4,7 +4,7 @@ Writes <viewer>/public/scenes/<id>/ with storey1.spz, storey2.spz, ... (one trai
 the shared frame, see storeys.py; the viewer shows the storey the walker is on), nav.bin, manifest.json
 and tour.json (the filmed path, for a hands-free walkthrough), and adds the scene to index.json. Splats
 far outside the walkable area (sky seen through windows, floaters) are clipped. If a storey is over
-80 MB its colour detail (spherical-harmonic degree) is reduced until it fits.
+the configured size limit (80 MB by default), its colour detail (spherical-harmonic degree) is reduced until it fits.
 """
 import argparse
 import hashlib
@@ -18,9 +18,6 @@ import pycolmap
 from scipy import ndimage
 
 from common import REPO, log, read_json, write_json
-
-LIMIT = 80_000_000
-
 
 def to_spz(ply, out, max_sh, clip):
     node = shutil.which("node")
@@ -89,7 +86,10 @@ def main():
     ap.add_argument("--name", required=True, help="scene name shown in the viewer")
     ap.add_argument("--viewer", type=Path, default=REPO / "viewer")
     ap.add_argument("--margin", type=float, default=1.5, help="metres kept around the walkable area")
+    ap.add_argument("--max-spz-mb", type=int, default=80, help="size limit in decimal MB per storey")
     args = ap.parse_args()
+    if args.max_spz_mb < 1:
+        ap.error("--max-spz-mb must be positive")
 
     align = read_json(args.scene / "alignment.json")
     nav = read_json(args.nav / "nav.json")
@@ -110,10 +110,10 @@ def main():
             info = to_spz(ply, out / name, sh, clip)
             log(f"{name} with SH degree {sh}: {info['bytes'] / 1e6:.1f} MB, "
                 f"{info['splats']:,} splats retained, {info['clipped']} splats clipped")
-            if info["bytes"] <= LIMIT:
+            if info["bytes"] <= args.max_spz_mb * 1_000_000:
                 break
         else:
-            raise SystemExit(f"Even without colour detail {name} is over 80 MB. Train with a lower --cap-max.")
+            raise SystemExit(f"Even without colour detail {name} is over {args.max_spz_mb} MB. Train with a lower --cap-max.")
     for stale in [f.name for f in out.glob("*.spz")]:
         if stale not in files:
             (out / stale).unlink(missing_ok=True)
