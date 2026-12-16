@@ -5,9 +5,21 @@ import { align, checkMarks, shiftTo, toModel, toPhone } from '../src/ar-math.js'
 import { cumulative, nextCue, pointAt, routeProgress } from '../src/path.js';
 import { NavGrid, nearestFloorIndex } from '../src/nav.js';
 import { Router } from '../src/route.js';
-import { POINT_MIN, alignmentPair, inSight, nearestPlace, pointTarget } from '../src/ar-places.js';
+import { POINT_MIN, alignmentPair, alignmentPlaces, inSight, nearestPlace, pointTarget } from '../src/ar-places.js';
 
 const close = (a, b, tol = 1e-9) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < tol, `${a} vs ${b}`));
+
+test('a surveyed floor uses visible thresholds for alignment and keeps the walking stops intact', () => {
+  const door = (x) => ({ floor: 0, position: [x, 0, 1], arMark: { position: [x, 0, 0], hint: 'Aim at the sill.' } });
+  const left = door(0), right = door(6);
+  const upstairs = { floor: 1, position: [0, 3, 1] };
+  const bad = { ...door(4), position: [4, 0, 9] };
+  const choices = alignmentPlaces([left, right, bad, upstairs]);
+  assert.deepEqual(choices.map(p => p.position), [[0, 0, 0], [6, 0, 0], [0, 3, 1]]);
+  assert.equal(choices[0].markHint, 'Aim at the sill.');
+  assert.deepEqual(left.position, [0, 0, 1]);
+  assert.deepEqual(alignmentPlaces([left, bad]), [left, bad]);
+});
 
 test('two marks recover the turn and shift between phone and model', () => {
   const truth = { yaw: 2.1, t: [4, -0.3, -7] };

@@ -3,8 +3,11 @@ const LIMIT = 100_000_000;
 const SLOT = 'namma:door:v1';
 let pending;
 
-export function allowPrefetch(connection) {
-  return !connection?.saveData && !['slow-2g', '2g', '3g'].includes(connection?.effectiveType) &&
+export function allowPrefetch(connection, hostname) {
+  if (connection?.saveData) return false;
+  // The offline viewer reads both scenes from this device, even when Wi-Fi is slow.
+  if (['127.0.0.1', 'localhost', '[::1]'].includes(hostname)) return true;
+  return !['slow-2g', '2g', '3g'].includes(connection?.effectiveType) &&
     (connection?.downlink == null || connection.downlink >= 2);
 }
 
@@ -57,7 +60,7 @@ async function save(record) {
 
 export function warmDoor(door, selected) {
   if (!door?.file || (!selected && pending) || !globalThis.crypto?.randomUUID ||
-      !allowPrefetch(navigator.connection) || !/^[\w.-]+\.(spz|ply)$/i.test(door.file.name)) return;
+      !allowPrefetch(navigator.connection, location.hostname) || !/^[\w.-]+\.(spz|ply)$/i.test(door.file.name)) return;
   const url = new URL(door.file.url, location.href).href;
   if (pending?.url === url) return;
   pending?.controller.abort();

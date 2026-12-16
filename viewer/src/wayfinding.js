@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { nearestFloorIndex } from './nav.js';
 import { Router } from './route.js';
+import { arrivalLookAt, labelPosition } from './pois.js';
 import { facingDoor, liftPairs, onFloor, sceneTransfer } from './transfers.js';
 import { WALK_SPEED } from './player.js';
 import { metres } from './navigation-ui.js';
@@ -14,6 +15,13 @@ const NOTICE_HEIGHT = 1.2; // m; scene notices sit lower, over a stair opening r
 const WALL_REACH = 1.2;    // m; a label moves to a wall this close to the place, else stays at the place
 const UPDATE_MS = 500;
 const EDGE = 0.042;
+
+/** Remaining distance and walking time as separate pieces, e.g. ['To door · 23 m', 'about 18 s']. */
+export function routeDetail(distance, toDoor) {
+  const seconds = Math.ceil(distance / WALK_SPEED);
+  const time = seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+  return [`${toDoor ? 'To door · ' : ''}${metres(distance)}`, `about ${time}`];
+}
 
 function splitRoute(points, floors) {
   const levels = floors.map(() => []);
@@ -205,7 +213,8 @@ export class Wayfinding {
       button.title = poi.name;
       button.hidden = true;
       button.addEventListener('click', () => this.onPin(poi));
-      return { button, poi, anchor: this.wallAnchor(poi.position) };
+      const label = labelPosition(poi);
+      return { button, poi, anchor: label ?? this.wallAnchor(poi.position), offsetY: label ? 0 : PIN_HEIGHT };
     });
     // Scene notices (manifest "notices"), such as stairs that lead out of the model: shown, never a place.
     for (const { text, position, floor } of this.notices) {
@@ -214,7 +223,7 @@ export class Wayfinding {
       button.className = 'poi-pin notice';
       button.textContent = text;
       button.hidden = true;
-      this.pins.push({ button, poi: { name: text, floor, position }, anchor: position, notice: true });
+      this.pins.push({ button, poi: { name: text, floor, position }, anchor: position, offsetY: NOTICE_HEIGHT, notice: true });
     }
     this.pinLayer.replaceChildren(...this.pins.map(({ button }) => button));
     if (this.destination?.id && !this.placed.includes(this.destination)) this.clear();
@@ -278,7 +287,7 @@ export class Wayfinding {
         button.hidden = true;
         continue;
       }
-      const p = this.projected.set(x, y + (pin.notice ? NOTICE_HEIGHT : PIN_HEIGHT), z).project(camera);
+      const p = this.projected.set(x, y + pin.offsetY, z).project(camera);
       button.hidden = p.z < -1 || p.z > 1 || Math.abs(p.x) > 0.96 || Math.abs(p.y) > 0.94;
       if (button.hidden) continue;
       const px = (p.x + 1) * innerWidth * 0.5, py = (1 - p.y) * innerHeight * 0.5;
@@ -310,9 +319,11 @@ export class Wayfinding {
     const preferred = Math.atan2(player.pos.z - z, player.pos.x - x);
     const floorY = this.minimap.currentLevel(y) === poi.floor ? y : this.floors[poi.floor].y;
     const at = nav.stand(x, z, y, 0, 0);
-    // Start far enough away to see the pin, and try neighbouring angles at walls.
-    for (const distance of [0.75, 0.4, 1.05, 0]) {
-      for (const turn of [0, 1, -1, 2, -2, 3, -3, 4]) {
+    // A surveyed viewpoint belongs on its marked tread. At ordinary pins, stand back to see the label.
+    const look = arrivalLookAt(poi);
+    const distances = look && at !== null ? [0, 0.4, 0.75, 1.05] : [0.75, 0.4, 1.05, 0];
+    for (const distance of distances) {
+      for (const turn of distance === 0 ? [0] : [0, 1, -1, 2, -2, 3, -3, 4]) {
         const angle = preferred + turn * Math.PI / 4;
         const p = nav.place(x + Math.cos(angle) * distance, z + Math.sin(angle) * distance, floorY, 0.15);
         if (!p || this.minimap.currentLevel(p.y) !== poi.floor) continue;
@@ -323,9 +334,12 @@ export class Wayfinding {
         }
         if (!player.teleport(p.x, p.y, p.z)) continue;
         // Yaw 0 faces -Z.
-        if (Math.hypot(p.x - x, p.z - z) > 0.05) {
-          player.yaw = Math.atan2(p.x - x, p.z - z);
-          player.pitch = Math.atan2(y + PIN_HEIGHT - player.eyeY, Math.hypot(p.x - x, p.z - z));
+        const [tx, ty, tz] = look ?? labelPosition(poi) ?? [x, y + PIN_HEIGHT, z];
+        const range = Math.hypot(p.x - tx, p.z - tz);
+        if (range > 0.05) {
+          player.yaw = Math.atan2(p.x - tx, p.z - tz);
+          const pitch = Math.atan2(ty - player.eyeY, range);
+          player.pitch = look ? Math.max(-0.6, Math.min(0.6, pitch)) : pitch;
         }
         this.clear();
         return true;
@@ -440,7 +454,14 @@ export class Wayfinding {
     const generation = ++this.generation;
     this.checkAt = now + UPDATE_MS;
     const target = this.targetOf(poi);
-    $('route-name').textContent = transfer?.doorway && transfer.goal ? `${transfer.goal.name} via ${poi.name}` : poi.name;
+    const throughDoor = transfer?.doorway && transfer.goal;
+    $('route-name').textContent = throughDoor ? transfer.goal.name : poi.name;
+    if (throughDoor) {
+      const via = document.createElement('span');
+      via.className = 'via';
+      via.textContent = ` via ${poi.name}`;
+      $('route-name').append(via);
+    }
     $('route-detail').textContent = this.route ? 'Updating directions…' : 'Finding a walking route…';
     $('route-cue').textContent = '';
     $('route-panel').hidden = false;
@@ -495,21 +516,22 @@ export class Wayfinding {
     return true;
   }
 
-  updateRoute(now, immediate = false) {
+  updateRoute(now, immediate = false, guiding = false) {
     if (!this.destination || !this.route || this.pendingRoute || (!immediate && now < this.checkAt)) return;
     this.checkAt = now + UPDATE_MS;
     const route = this.route;
     const { pos } = this.player;
     const end = route.points.at(-1);
     const floor = this.minimap.playerLevel(pos.y);
-    if (route.exact && floor === this.destination.floor && floor === this.minimap.currentLevel(end[1]) &&
+    // The guide finishes its final step and turns to the destination before opening a door.
+    if (!guiding && route.exact && floor === this.destination.floor && floor === this.minimap.currentLevel(end[1]) &&
         hasArrived(this.nav, pos, end, { floor, places: this.placed })) {
       const leg = this.transfer, via = this.destination;
       if (leg && $('place-dialog').open) return;
       this.clear();
       if (leg?.doorway && leg.goal) this.pendingDoor = { via, leg };
       if (leg) this.onTransfer(leg);
-      else toast('You have arrived');
+      else toast(labelPosition(via) ? `Arrived at ${via.name}` : 'You have arrived');
       return;
     }
     const progress = routeProgress(route.points, pos);
@@ -518,10 +540,9 @@ export class Wayfinding {
       return;
     }
     const distance = Math.max(0, route.length - progress.along);
-    const seconds = Math.ceil(distance / WALK_SPEED);
-    const time = seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
-    const prefix = this.transfer?.doorway && this.transfer.goal ? 'To door · ' : '';
-    const detail = route.points.length > 1 ? `${prefix}${metres(distance)} · about ${time}` : 'No walking route from here';
+    const parts = route.points.length > 1
+      ? routeDetail(distance, Boolean(this.transfer?.doorway && this.transfer.goal))
+      : ['No walking route from here'];
     const remaining = route.points.slice(progress.index + 1);
     // Stair points are skipped: a half-landing must not read as "down to the floor below".
     const next = remaining.map((p) => this.minimap.levelAt(p[1])).find((f) => f !== null && f !== floor);
@@ -543,7 +564,19 @@ export class Wayfinding {
     }
     const instruction = face && next !== undefined ? face + ' · ' + cue : face || cue;
     const secondary = [this.transfer?.exit && distance < 3 ? this.transfer.instruction : instruction, !route.exact && route.points.length > 1 ? 'Ends at the closest reachable spot' : ''].filter(Boolean).join(' · ');
-    if ($('route-detail').textContent !== detail) $('route-detail').textContent = detail;
+    const detail = $('route-detail');
+    if (detail.textContent !== parts.join(' · ')) {
+      // Unbreakable pieces: a narrow panel wraps between distance and time, never inside "23 m" or before a "·".
+      detail.replaceChildren(...parts.flatMap((text, i) => {
+        const piece = document.createElement('span');
+        piece.textContent = text;
+        if (!i) return [piece];
+        const dot = document.createElement('span');
+        dot.className = 'sep';
+        dot.textContent = ' · ';
+        return [dot, piece];
+      }));
+    }
     if ($('route-cue').textContent !== secondary) $('route-cue').textContent = secondary;
   }
 }

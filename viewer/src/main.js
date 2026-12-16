@@ -113,6 +113,7 @@ async function boot() {
   renderer.setClearColor(manifest.background, 1);
   camera.fov = manifest.verticalFov ?? FOV;
   camera.updateProjectionMatrix();
+  applyQuality(qualityMode === 'auto' ? detectPreset(renderer.getContext()) : qualityMode);
   removeSurfaces = addSurfaces(scene, manifest);
   const sceneList = loadSceneList();
   sceneList.then((list) => showSceneList(list, id));
@@ -232,8 +233,6 @@ async function boot() {
       });
     }
   });
-  applyQuality(qualityMode === 'auto' ? detectPreset(renderer.getContext()) : qualityMode);
-
   player.applyTo(camera);
   startLoop();
   await waitForDisplay();
@@ -241,7 +240,7 @@ async function boot() {
   state = 'menu';
   const wanted = params.get('poi');
   linkedPlace = wanted ? wayfinding?.placed.find((p) => p.id === wanted) ?? null : null;
-  const ready = !wanted ? 'Ready to explore'
+  const ready = !wanted ? manifest.venue || 'Ready to explore'
     : linkedPlace ? `Ready. Directions to ${linkedPlace.name} start when you enter.`
       : 'Ready to explore. The linked place is not in this scene.';
   const later = manifest.splats.map((_, i) => i).filter((i) => i !== first)
@@ -249,6 +248,10 @@ async function boot() {
   const startText = later.length && !wanted ? `${manifest.floors[first].name} ready. Loading other floors…` : ready;
   $('loading').classList.remove('crossing');
   setLoading({ name: manifest.name, text: startText, fraction: 1, ready: true });
+  if (manifest.venue && !wanted && !entryId && !tour) {
+    const origin = wayfinding?.placed.find((p) => p.position.every((x, i) => Math.abs(x - start[i]) < 0.02));
+    if (origin && !origin.connection) $('start').textContent = `Start at ${origin.name}`;
+  }
   if (DEBUG) exposeDebug();
   // The visitor already chose Enter or Exit at the doorway. A direct link still has a Start screen.
   if (crossing && (!wanted || linkedPlace)) {
@@ -317,7 +320,8 @@ function prepareFloor(i, progress = () => {}, crossing = false) {
         fileBytes: bytes,
         fileName: file.name,
         lod: params.get('lod') !== '0',
-        lodAbove: 1_000_000, // small scenes render faster without the LoD tree
+        // Building a tree can cost more than drawing all the splats on a fast GPU.
+        lodAbove: quality === 'high' && !params.has('lod') ? 2_300_000 : 1_000_000,
       });
       await m.initialized;
       if (released) return m.dispose();
@@ -447,7 +451,7 @@ function frame(now) {
     if (guide) checkGuide(dt, axes, before);
     freeIfBoxedIn(dt, axes, before);
     updateHud();
-    wayfinding?.updateRoute(now);
+    wayfinding?.updateRoute(now, false, Boolean(guide));
     warmNeighbour(now);
     if (guide && !wayfinding?.destination) stopGuide(); // arrived: hand back in the same frame
   }
@@ -502,7 +506,7 @@ function guideAxes(dt, own) {
   }
   const idle = { fwd: 0, right: 0, turn: 0, fast: false };
   if (wayfinding.pendingRoute || !wayfinding.route) return idle; // a new route is on its way
-  const axes = guide.steer(dt, player, wayfinding.route, wayfinding.placed);
+  const axes = guide.steer(dt, player, wayfinding.route, wayfinding.placed, wayfinding.destination);
   if (!axes) {
     stopGuide(wayfinding.route.exact ? '' : 'This is as close as the walkable floor goes');
     return idle;
@@ -575,9 +579,11 @@ function freeIfBoxedIn(dt, axes, before) {
 // Spark may finish decoding a large model before it has selected and sorted any visible splats.
 async function waitForDisplay() {
   const start = framesRendered;
+  // Spark can briefly expose just the root of its level-of-detail tree.
+  const minimum = mesh.packedSplats?.lodSplats ? 2 : 1;
   while (state !== 'error') {
     const frames = framesRendered - start;
-    if (frames >= 2 && spark.display.mapping.some((part) => part.node === mesh && part.count > 0)) return;
+    if (frames >= 2 && spark.display.mapping.some((part) => part.node === mesh && part.count >= minimum)) return;
     if (frames > 600) throw new ViewerError('Could not draw the scene', 'The floor did not load. Reload and try again.');
     await new Promise(requestAnimationFrame);
   }
@@ -588,8 +594,9 @@ function updateHud() {
   const li = minimap.drawSmall(player);
   if (li !== lastLevel) {
     const name = minimap.levels[li].name;
-    $('mini-label').textContent = wayfinding?.doors.length && !manifest.name.includes(name)
-      ? `${manifest.name} · ${name}` : name;
+    const area = wayfinding?.doors.length ? manifest.name : '';
+    $('mini-label').textContent = !area ? name : minimap.levels.length === 1 || area.includes(name)
+      ? area : `${area} · ${name}`;
     if (lastLevel !== null && minimap.levels.length > 1) flashFloor(name);
     lastLevel = li;
   }

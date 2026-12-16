@@ -323,8 +323,8 @@
             </div>
           </div>
           <p id="ar-step" role="status"></p>
+          <p id="ar-result" role="status" hidden></p>
           <p id="ar-lost" role="status" hidden></p>
-          <p id="ar-target" role="status" hidden></p>
         </div>
         <div id="ar-finder" aria-hidden="true" hidden>
           <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">
@@ -336,8 +336,9 @@
             <span><small id="ar-place-label"></small><strong id="ar-current"></strong></span>
             <span id="ar-change">Change</span>
           </button>
+          <p id="ar-target" hidden></p>
           <div class="ar-buttons">
-            <button id="ar-mark" type="button" class="ar-primary" aria-describedby="ar-copy" disabled>Mark</button>
+            <button id="ar-mark" type="button" class="ar-primary" aria-describedby="ar-copy ar-target" disabled>Mark</button>
             <button id="ar-check" type="button" hidden>Check</button>
             <button id="ar-realign" type="button" hidden>Realign</button>
             <button id="ar-restart" type="button" hidden>Start over</button>

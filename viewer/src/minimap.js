@@ -100,6 +100,28 @@ export function drawLabels(map, active, suggested) {
   return labels;
 }
 
+/**
+ * Corner-map names that cover no pin, walker or other name. Nearest to the walker first;
+ * a name goes right of its pin, else left, else is left out.
+ * `dots` are [x, y, radius] circles to keep clear; `half` is half a text line's height.
+ */
+export function smallLabels(pins, dots, { width, height, gap, half, near, measure }) {
+  const order = near ? [...pins].sort((a, b) =>
+    Math.hypot(a.px - near[0], a.py - near[1]) - Math.hypot(b.px - near[0], b.py - near[1])) : pins;
+  const labelled = [];
+  for (const { poi, px, py } of order) {
+    if (py - half < 0 || py + half > height) continue;
+    const label = poi.name.length > 17 ? poi.name.slice(0, 16) + '…' : poi.name;
+    const w = measure(label);
+    const clear = (lx) => lx >= 0 && lx + w <= width &&
+      !dots.some(([x, y, r]) => x + r > lx && x - r < lx + w && Math.abs(y - py) < half + r) &&
+      !labelled.some((l) => lx < l.lx + l.w && lx + w > l.lx && Math.abs(l.py - py) < 2 * half + 1);
+    const lx = [px + gap, px - gap - w].find(clear);
+    if (lx !== undefined) labelled.push({ poi, label, lx, py, w });
+  }
+  return labelled;
+}
+
 export class Minimap {
   /**
    * @param {import('./nav.js').NavGrid} nav
@@ -284,7 +306,7 @@ export class Minimap {
     this._drawLevel(ctx, li);
     this._drawRoute(ctx, li, (2.8 * dpr) / ppm);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    this._drawPois(ctx, v, dpr, true);
+    this._drawPois(ctx, v, dpr, true, [sx, sy]);
     this._drawRouteEnd(ctx, v, dpr, true);
     this._marker(ctx, sx, sy, -Math.PI / 2, dpr);
     return li;
@@ -398,15 +420,13 @@ export class Minimap {
     ctx.stroke();
   }
 
-  _drawPois(ctx, view, dpr, small) {
-    const labelled = [];
+  _drawPois(ctx, view, dpr, small, walker) {
     const radius = (small ? 3.5 : 6) * dpr;
-    ctx.font = `600 ${(small ? 9 : 13) * dpr}px system-ui`;
-    ctx.textBaseline = 'middle';
-    for (const poi of this.pois[view.li] ?? []) {
-      const [x, , z] = poi.position;
-      const [px, py] = toScreen(view, x, z);
-      if (px < 0 || px > ctx.canvas.width || py < 0 || py > ctx.canvas.height) continue;
+    const pins = (this.pois[view.li] ?? []).map((poi) => {
+      const [px, py] = toScreen(view, poi.position[0], poi.position[2]);
+      return { poi, px, py };
+    }).filter(({ px, py }) => px >= 0 && px <= ctx.canvas.width && py >= 0 && py <= ctx.canvas.height);
+    for (const { poi, px, py } of pins) {
       ctx.beginPath();
       ctx.arc(px, py, radius, 0, Math.PI * 2);
       ctx.fillStyle = PIN_COLORS[poi.category] ?? PIN_COLORS.room;
@@ -414,14 +434,21 @@ export class Minimap {
       ctx.lineWidth = 1.5 * dpr;
       ctx.strokeStyle = 'rgba(14, 17, 23, 0.9)';
       ctx.stroke();
-      if (!small || !this.labels) continue;
+    }
+    if (!small || !this.labels) return;
 
-      const label = small && poi.name.length > 17 ? poi.name.slice(0, 16) + '…' : poi.name;
-      const w = ctx.measureText(label).width;
-      const gap = radius + 3 * dpr;
-      const lx = px + gap + w < ctx.canvas.width ? px + gap : px - gap - w;
-      if (lx < 0 || labelled.some((r) => lx < r.x + r.w && lx + w > r.x && Math.abs(r.y - py) < 13 * dpr)) continue;
-      labelled.push({ x: lx, y: py, w });
+    ctx.font = `600 ${9 * dpr}px system-ui`;
+    ctx.textBaseline = 'middle';
+    const dots = pins.map(({ px, py }) => [px, py, radius + dpr]);
+    if (walker) dots.push([walker[0], walker[1], 6 * dpr]);
+    if (this.routeEnd && this.currentLevel(this.routeEnd[1]) === view.li) {
+      dots.push([...toScreen(view, this.routeEnd[0], this.routeEnd[2]), 5 * dpr]);
+    }
+    const labelled = smallLabels(pins, dots, {
+      width: ctx.canvas.width, height: ctx.canvas.height, gap: radius + 3 * dpr, half: 6 * dpr, near: walker,
+      measure: (text) => ctx.measureText(text).width,
+    });
+    for (const { label, lx, py } of labelled) {
       ctx.lineJoin = 'round';
       ctx.lineWidth = 3 * dpr;
       ctx.strokeStyle = 'rgba(14, 17, 23, 0.85)';

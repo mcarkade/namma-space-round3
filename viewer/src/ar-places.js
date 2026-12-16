@@ -13,6 +13,20 @@ export function alignmentPair(a, b) {
     Math.hypot(a.position[0] - b.position[0], a.position[2] - b.position[2]) >= POINT_MIN;
 }
 
+// The place you stand to finish a route can be a metre in front of the threshold you can identify.
+export function alignmentPlaces(places) {
+  const marks = [];
+  for (const p of places) {
+    const { position, hint } = p.arMark ?? {};
+    if (!Array.isArray(position) || position.length !== 3 || !position.every(Number.isFinite) ||
+        typeof hint !== 'string' || !hint.trim() || Math.abs(position[1] - p.position[1]) > 0.2 ||
+        Math.hypot(position[0] - p.position[0], position[2] - p.position[2]) > 2) continue;
+    marks.push({ ...p, position, markHint: hint.trim() });
+  }
+  const surveyed = new Set(marks.filter((p) => marks.some((q) => alignmentPair(p, q))).map((p) => p.floor));
+  return [...marks.filter((p) => surveyed.has(p.floor)), ...places.filter((p) => !surveyed.has(p.floor))];
+}
+
 /** True when the straight line between two floor points stays on walkable floor, with no wall or drop between. */
 export function inSight(nav, a, b) {
   const dx = b[0] - a[0];

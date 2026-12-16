@@ -91,6 +91,7 @@ export async function loadManifest(id) {
     base,
     gridId: typeof m.gridId === 'string' ? m.gridId : '',
     name: m.name ?? id,
+    venue: typeof m.venue === 'string' ? m.venue.trim() : '',
     splat: m.splat,
     splatUrl: `${base}/${m.splat}`,
     splats: (storeys ?? [m.splat]).map((name) => ({ name, url: `${base}/${name}` })),

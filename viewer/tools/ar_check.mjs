@@ -1,11 +1,12 @@
 // AR directions flow in real Chrome, with the phone's tracking simulated: no WebXR session is opened.
 // The phone space is the model turned and shifted by a known amount; the check marks two places, walks,
 // realigns and arrives, and compares the drawn chevrons and cues with the model.
-//   node tools/ar_check.mjs [baseUrl] [--headless]      (dev server running; test-house fixture)
+//   node tools/ar_check.mjs [baseUrl] [--headless] [--software]   (dev server running; test-house fixture)
 import { chromium } from 'playwright';
 
 const base = (process.argv.find((a) => a.startsWith('http')) ?? 'http://127.0.0.1:5173/').replace(/\/?$/, '/');
-const browser = await chromium.launch({ channel: 'chrome', args: ['--mute-audio'], headless: process.argv.includes('--headless') });
+const software = process.argv.includes('--software') ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : [];
+const browser = await chromium.launch({ channel: 'chrome', args: ['--mute-audio', ...software], headless: process.argv.includes('--headless') });
 const page = await browser.newPage({ viewport: { width: 412, height: 915 } });
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
@@ -93,7 +94,7 @@ const results = await page.evaluate(async () => {
     ar.hit = toPhone(original.transform, [x + dx, y + dy, z + dz]);
     ar.markReady();
     $('ar-mark').click();
-    return $('ar-step').textContent;
+    return $('ar-result').hidden ? $('ar-step').textContent : $('ar-result').textContent;
   };
   const offer = !ar.checkButton.hidden;
   ar.checkButton.click();
@@ -110,6 +111,11 @@ const results = await page.evaluate(async () => {
   const large = checkAt(0.42, 0, -0.56);
   out.offset = { wrongLevel, small, large, unchanged: ar.T === original.transform && ar.route === original.route &&
     ar.heights.length === original.heights && ar.viewer === original.viewer && ar.phase === 'guide' };
+  ar.pauseTracking();
+  out.kept = { result: !$('ar-result').hidden && $('ar-result').textContent === large, lost: $('ar-lost').textContent };
+  ar.lost = false;
+  ar.updateVisibility();
+  out.kept.after = !$('ar-result').hidden && $('ar-result').textContent === large;
   ar.guide(clock);
   ar.routeGroup.updateMatrixWorld(true);
   const shown = ar.chevrons.filter((c) => c.visible);
@@ -175,7 +181,7 @@ const results = await page.evaluate(async () => {
   const c = place(chosen()).position;
   const corrected = place(chosen());
   markAt(null, toPhone(truth, [c[0] + 0.5, c[1], c[2]]));
-  out.realign = { phase: ar.phase, text: $('ar-step').textContent, shift: Math.hypot(...toModel(ar.T, [0, 0, 0]).map((v, i) => v - toModel(truth, [0, 0, 0])[i])) };
+  out.realign = { phase: ar.phase, text: $('ar-step').textContent, before: $('ar-result').textContent, shift: Math.hypot(...toModel(ar.T, [0, 0, 0]).map((v, i) => v - toModel(truth, [0, 0, 0])[i])) };
   await standAt(place('stair-entrance').position);
   out.excludesCorrection = !ar.canCheck(corrected);
 
@@ -187,6 +193,9 @@ const results = await page.evaluate(async () => {
   ar.guide(clock);
   out.transfer = { detail: $('ar-detail').textContent, cue: $('ar-cue').textContent };
   wayfinding.transfer = { doorway: true, instruction: 'Side door' };
+  ar.guide(clock);
+  out.doorOnly = { detail: $('ar-detail').textContent, cue: $('ar-cue').textContent };
+  wayfinding.transfer = { doorway: true, instruction: 'Side door', goal: { id: 'stage', name: 'Stage' } };
   ar.guide(clock);
   out.door = { detail: $('ar-detail').textContent, cue: $('ar-cue').textContent };
   wayfinding.transfer = null;
@@ -230,12 +239,19 @@ const results = await page.evaluate(async () => {
   const fresh = ar.phase === 'point' && mark.disabled && !ar.hit && !ar.reticle.visible;
   frame('lost');
   const pause = !mark.hidden && mark.disabled && mark.textContent === 'Mark' && $('ar-title').offsetHeight > 0 &&
-    /paused/i.test($('ar-lost').innerText) && /side to side/i.test($('ar-lost').innerText);
+    /paused/i.test($('ar-lost').innerText) && /side to side/i.test($('ar-lost').innerText) &&
+    /start is kept/.test($('ar-lost').innerText) && /Mark returns when tracking resumes/.test($('ar-target').innerText);
+  ar.lostAt -= 9000;
+  frame('lost');
+  const stillPaused = /Still paused.*start is kept/.test($('ar-lost').innerText) && mark.disabled;
   frame('emulated', second);
   mark.click();
   const blocked = ar.marks.length === 1 && mark.disabled && !ar.reticle.visible;
   frame('ok');
-  const scan = mark.disabled && mark.textContent === 'Mark' && /floor seam/i.test($('ar-card').innerText);
+  const scan = mark.disabled && mark.textContent === 'Mark' && /level floor/i.test($('ar-target').innerText);
+  // A ring near the start is not yet the second place: Mark stays off and says how far to go.
+  frame('ok', [ar.startGuess[0] + 1, ar.startGuess[1], ar.startGuess[2]]);
+  const early = mark.disabled && ar.reticle.visible && /Ring too close/.test($('ar-target').innerText);
   frame('ok', second, 0);
   const wallRejected = mark.disabled && !ar.reticle.visible;
   frame('ok', [second[0], second[1] + 0.8, second[2]]);
@@ -246,11 +262,30 @@ const results = await page.evaluate(async () => {
   const interrupted = mark.disabled && !ar.reticle.visible;
   ar.session.visibilityState = 'visible';
   frame('ok', second);
-  const resume = !mark.disabled && ar.reticle.visible && $('ar-lost').hidden;
+  const resume = !mark.disabled && ar.reticle.visible && $('ar-lost').hidden && /Tap Mark/.test($('ar-target').innerText);
   mark.click();
-  out.tracking = { starting, startTableRejected, fresh, pause, blocked, scan, wallRejected, tableRejected, interrupted, resume,
+  out.tracking = { starting, startTableRejected, fresh, pause, stillPaused, blocked, scan, early, wallRejected, tableRejected, interrupted, resume,
     aligned: ar.phase === 'guide' && ar.marks.length === 2 };
   await standAt([3.0, 0, 1.5]);
+  const { alignmentPlaces } = await import('/src/ar-places.js');
+  const surveyed = ['entrance', 'pillar'].map((id) => {
+    const p = place(id), [x,y,z] = p.position;
+    return { ...p, arMark: { position: [x, y, z - 0.5], hint: 'Aim at the floor under the sign.' } };
+  });
+  ar.places = alignmentPlaces(surveyed);
+  ar.lastPos = null;
+  ar.startGuess = surveyed[0].position;
+  ar.setPhase('here');
+  frame('ok');
+  const waiting = mark.disabled && /under the sign/.test($('ar-step').textContent);
+  frame('ok', surveyed[0].arMark.position);
+  const here = !mark.disabled && /I'm here/.test($('ar-target').textContent);
+  mark.click();
+  frame('ok', surveyed[1].arMark.position);
+  mark.click();
+  out.surveyed = { waiting, here, aligned: ar.phase === 'guide' && ar.marks.length === 2 &&
+    ar.marks.every((m, i) => Math.abs(m.model[2] - place(surveyed[i].id).position[2] + 0.5) < 1e-6) };
+  ar.places = wayfinding.placed;
   return out;
 });
 
@@ -266,7 +301,7 @@ check(r.picker.closed && r.picker.selected === 'east-gallery' &&
   'the picker accepts a different landmark and excludes nearby or upstairs points', r.picker);
 check(r.refused.phase === 'point' && r.refused.marks === 1 && r.refused.start === 'entrance' && /mark again/.test(r.refused.text),
   'a misaligned second mark can be retried without losing the start', r.refused);
-check(r.suggestPoint.place === 'pillar' && /Pillar, about 6\.\d m from your start/.test(r.suggestPoint.text) && r.suggestPoint.label.startsWith('Point at'),
+check(r.suggestPoint.place === 'pillar' && /Pillar, about 6\.\d m from your start/.test(r.suggestPoint.text) && r.suggestPoint.label.startsWith('Walk to'),
   'step 2 suggests an exact spot in sight, about 6 m away', r.suggestPoint);
 check(r.suggestRealign.place === 'stair-entrance' && r.suggestRealign.title === 'Realign', 'realign suggests the nearest place on this floor', r.suggestRealign);
 check(r.cancelRealign, 'realign pauses directions and Back restores them without applying a correction', r.cancelRealign);
@@ -275,6 +310,9 @@ check(Object.values(r.skip).every(Boolean), 'optional check excludes alignment p
 check(r.offset.unchanged && /this floor/.test(r.offset.wrongLevel) && /30 cm/.test(r.offset.small) &&
   !/realign/.test(r.offset.small) && /70 cm.*realign/.test(r.offset.large),
   'independent offset warns above 50 cm without adjusting the route', r.offset);
+check(r.kept.result && r.kept.after && /alignment is kept/.test(r.kept.lost),
+  'the check result and alignment survive a tracking pause', r.kept);
+check(/Before realigning, Welcome Room was 70 cm off/.test(r.realign.before), 'the pre-correction check stays visible after realigning', r.realign.before);
 check(r.excludesCorrection, 'the last realignment cannot validate itself', r.excludesCorrection);
 check(r.start.chevrons >= 5 && r.start.worst < 1e-4, 'chevrons ahead, placed in phone space by the alignment', r.start);
 check(r.start.firstOnRoute !== null && r.start.firstOnRoute < 2, 'the first chevron is on the route', r.start.firstOnRoute);
@@ -290,11 +328,14 @@ check(r.realign.phase === 'guide' && /moved (4\d|5\d) cm/.test(r.realign.text), 
 check(/arrived/.test(r.arrived.detail) && r.arrived.floor === 'First floor' && r.arrived.chevrons === 0, 'arrival on the upper floor', r.arrived);
 check(r.transfer.detail === 'Take East lift to Ground floor.' && /Exit AR.*realign/.test(r.transfer.cue),
   'a transfer gives onward instructions instead of final arrival', r.transfer);
-check(r.door.detail === 'Side door' && /Exit AR at the door.*realign/.test(r.door.cue),
+check(/arrived/.test(r.doorOnly.detail) && !r.doorOnly.cue,
+  'choosing the door itself ends the AR walk outside it', r.doorOnly);
+check(r.door.detail === 'Side door' && /Exit AR.*Realign after crossing/.test(r.door.cue),
   'a separate space needs a new alignment after the door', r.door);
 check(!/arrived/.test(r.below.detail) && r.below.floor === 'Ground floor', 'no arrival on the floor below while replanning', r.below);
 check(!/arrived/.test(r.replanned.detail) && r.replanned.chevrons, 'arrows resume after replanning', r.replanned);
 check(Object.values(r.tracking).every(Boolean), 'AR explains lost tracking, waits for a fresh floor and resumes', r.tracking);
+check(Object.values(r.surveyed).every(Boolean), 'surveyed points require a visible ring and use the two marked thresholds', r.surveyed);
 check(!errors.length, 'no console errors', errors);
 const shot = process.argv.find((a) => a.startsWith('--shot='))?.slice(7);
 if (shot) {

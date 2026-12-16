@@ -2,6 +2,18 @@ import { nearestFloorIndex } from './nav.js';
 
 export const CATEGORIES = ['room', 'zone', 'item', 'facility'];
 
+export function arrivalLookAt(poi) {
+  const p = poi.arrivalLookAt;
+  return Array.isArray(p) && p.length === 3 && p.every(Number.isFinite) ? p : null;
+}
+
+export function labelPosition(poi) {
+  const p = poi.labelPosition;
+  if (!poi.position || !Array.isArray(p) || p.length !== 3 || !p.every(Number.isFinite)) return null;
+  const [x, y, z] = poi.position;
+  return Math.hypot(p[0] - x, p[2] - z) <= 2 && p[1] >= y && p[1] <= y + 3 ? p : null;
+}
+
 export function placePhoto(sceneId, filename) {
   if (typeof filename !== 'string' || !/^[\w-]+\.(jpe?g|png|webp)$/i.test(filename)) return null;
   if (!/^[\w.-]+$/.test(sceneId) || sceneId === '.' || sceneId === '..') return null;

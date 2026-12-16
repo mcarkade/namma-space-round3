@@ -4,13 +4,22 @@ import { readFileSync } from 'node:fs';
 import { liftPairs, sceneTransfer, onFloor } from '../src/transfers.js';
 import { canShareQr } from '../src/navigation-ui.js';
 import { NavGrid } from '../src/nav.js';
-import { PoiStore, doorChecked, mapPin, missingPlaces, placePhoto, searchPois, walkablePin } from '../src/pois.js';
+import { PoiStore, doorChecked, labelPosition, mapPin, missingPlaces, placePhoto, searchPois, walkablePin } from '../src/pois.js';
 
 const shipped = JSON.parse(readFileSync(new URL('../public/scenes/test-house/pois.json', import.meta.url)));
 const floors = [{ name: 'Ground floor' }, { name: 'First floor' }];
 const from = { x: 2.5, y: 0, z: 2 };
 const copy = (p, fields) => ({ ...p, ...fields });
 const draft = { id: 'draft', name: 'Draft', category: 'room', aliases: [], position: null, floor: null };
+
+test('a label can sit over a step without moving the walking stop, and falls back if the pin moves away', () => {
+  const step = { position: [1, 0, 1], labelPosition: [1.5, 0.35, 1] };
+  assert.deepEqual(labelPosition(step), step.labelPosition);
+  assert.deepEqual(step.position, [1, 0, 1]);
+  assert.equal(labelPosition({ ...step, position: [5, 0, 1] }), null);
+  assert.equal(labelPosition({ ...step, labelPosition: [1, NaN, 0] }), null);
+  assert.equal(labelPosition(draft), null);
+});
 
 test('room numbers can be typed without a space and do not autocorrect to the opposite door', () => {
   const rooms = ['VK 168', 'VK 268', 'VK 269'].map((name) => ({ ...shipped[0], name, aliases: [] }));

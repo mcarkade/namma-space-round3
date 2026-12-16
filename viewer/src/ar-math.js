@@ -65,7 +65,7 @@ export function checkMarks(fit) {
   if (fit.heightMismatch > FLOOR_TOLERANCE) return 'The mark heights do not match. Aim at the floor at both places and mark again.';
   const off = Math.abs(fit.phoneSpan / fit.modelSpan - 1);
   if (off > SPAN_TOLERANCE) {
-    return `The marks are ${fit.phoneSpan.toFixed(1)} m apart, but the places are ${fit.modelSpan.toFixed(1)} m apart in the model. Check the places and mark again.`;
+    return `Your marks are ${fit.phoneSpan.toFixed(1)} m apart, but the two places are ${fit.modelSpan.toFixed(1)} m apart on the map. Check the place names and mark again.`;
   }
   return null;
 }

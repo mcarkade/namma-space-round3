@@ -241,8 +241,10 @@ body:has(.screen:not([hidden])) :is(#mini, #hint, #floor-flash, #wayfinding-tool
   background: rgba(16, 25, 35, 0.82);
 }
 #route-name { font-size: 14px; font-weight: 600; }
+#route-name .via { display: block; font-size: 13px; font-weight: 400; color: #d7e4ed; line-height: 1.4; }
 #route-cue { color: #a1efff; text-wrap: pretty; }
 #route-detail { color: #c6d1dc; font-variant-numeric: tabular-nums; }
+#route-detail > span:not(:only-child) { white-space: nowrap; }
 .route-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 #route-ar, #route-guide { display: inline-flex; align-items: center; padding: 7px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; background: var(--text); color: var(--ink); border: 0; }
 #route-guide[aria-pressed="true"] { background: #8fe6f5; }
@@ -257,6 +259,9 @@ body:has(.screen:not([hidden])) :is(#mini, #hint, #floor-flash, #wayfinding-tool
   #route-panel:has(#route-ar:not([hidden])) :is(#route-cue, .route-buttons, #route-ar-hint) { grid-column: 1/-1; }
   #route-panel:has(#route-ar:not([hidden])) #route-name { font-size: 15px; line-height: 1.3; }
   #route-panel:has(#route-ar:not([hidden])) #route-detail { align-self: center; max-width: 36vw; text-align: right; text-wrap: balance; }
+  /* Distance over time, no dangling "·" at either line end. */
+  #route-panel:has(#route-ar:not([hidden])) #route-detail > span { display: block; }
+  #route-panel:has(#route-ar:not([hidden])) #route-detail > .sep { display: none; }
   #route-ar-hint { display: none; }
   .route-buttons #route-ar { flex-basis: auto; }
 }
@@ -335,9 +340,12 @@ body:has(.screen:not([hidden])) :is(#mini, #hint, #floor-flash, #wayfinding-tool
 #ar-direction.down svg { transform: rotate(180deg); }
 #ar #ar-direction.arrived { background: #8fefc3; }
 #ar-route:not([hidden]) + #ar-step { border-top: 1px solid var(--edge); padding-top: 8px; margin-top: 10px; color: var(--cyan); }
-#ar-target, #ar-lost { margin: 0; color: var(--cyan); font-weight: 600; }
-#ar-target { margin-top: 8px; }
-#ar-lost { color: #ffdf98; }
+#ar-target, #ar-lost, #ar-result { margin: 0; color: var(--cyan); font-weight: 600; }
+#ar-target { margin: -2px 4px 9px; font-size: 14px; line-height: 1.28; }
+#ar-lost, #ar-target.wait, #ar-result.warn { color: #ffdf98; }
+#ar-result { margin-top: 8px; }
+#ar-route:not([hidden]) ~ #ar-result { border-top: 1px solid var(--edge); padding-top: 8px; margin-top: 10px; }
+#ar-step:not([hidden]) + #ar-result { border-top: 0; padding-top: 0; margin-top: 6px; }
 #ar-phase:not([hidden]) ~ #ar-lost { margin-top: 6px; }
 #ar-copy:has(#ar-lost:not([hidden])) #ar-step { display: none; }
 #ar-finder {
@@ -382,6 +390,7 @@ body:has(.screen:not([hidden])) :is(#mini, #hint, #floor-flash, #wayfinding-tool
   #ar .ar-buttons { gap: 5px; }
   #ar .ar-buttons button { padding-inline: 6px; }
   #ar #ar-place { padding: 6px 9px; margin-bottom: 6px; }
+  #ar-target { margin: -1px 2px 6px; font-size: 13px; }
   #ar-cue, #ar-look { font-size: 18px; }
 }
 @media (max-height: 530px) and (orientation: landscape) {

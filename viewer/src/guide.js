@@ -1,6 +1,7 @@
 // "Guide me": walks the player along the current route hands-free. It only turns the view and presses
 // forward, so the walk goes through the same nav physics (walls, steps, stairs) as a visitor's own.
 import { cumulative, hasArrived, pointAt, routeProgress } from './path.js';
+import { arrivalLookAt, labelPosition } from './pois.js';
 
 const AHEAD = 1.2;               // m along the route the walker heads for
 const TURN_RATE = 2.2;           // rad/s, the fastest the view turns
@@ -9,6 +10,23 @@ const PITCH_RATE = 3;            // 1/s, how quickly the view levels or tips tow
 const END = 0.3;                 // m from the route's end: nothing left to walk
 
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+
+function faceDestination(dt, player, destination) {
+  if (!destination) return null;
+  const target = arrivalLookAt(destination) ?? labelPosition(destination);
+  if (!target) return null;
+  const [x, y, z] = target;
+  const dx = x - player.pos.x, dz = z - player.pos.z;
+  const distance = Math.hypot(dx, dz);
+  if (distance < 0.15) return null;
+  const yaw = wrap(Math.atan2(-dx, -dz) - player.yaw);
+  const pitch = Math.max(-0.6, Math.min(0.6, Math.atan2(y - player.eyeY, distance))) - player.pitch;
+  if (Math.abs(yaw) < 0.015 && Math.abs(pitch) < 0.025) return null;
+  const step = Math.max(0, Math.min(dt, 0.1));
+  player.yaw += Math.sign(yaw) * Math.min(TURN_RATE * step, Math.abs(yaw) * (1 - Math.exp(-9 * step)));
+  player.pitch += pitch * (1 - Math.exp(-6 * step));
+  return { fwd: 0, right: 0, turn: 0, fast: false };
+}
 
 /** True when the body walks straight from the feet to `p` without being stopped or turned aside by a wall. */
 function reaches(player, [x, , z]) {
@@ -27,7 +45,7 @@ export class Guide {
    * Turn the player toward the route ahead and return this frame's movement axes, or null once the end is
    * reached (or there is no route to follow).
    */
-  steer(dt, player, route, places = []) {
+  steer(dt, player, route, places = [], destination = null) {
     if (!route || route.points.length < 2) return null;
     if (route !== this.route) {
       this.route = route;
@@ -45,8 +63,12 @@ export class Guide {
     }
     const [tx, ty, tz] = target;
     const dx = tx - pos.x, dz = tz - pos.z, flat = Math.hypot(dx, dz);
-    if (end - along < END && flat < END && (!route.exact ||
-        hasArrived(player.nav, pos, route.points.at(-1), { floor: route.floors.at(-1), places }))) return null;
+    if (end - along < END && flat < END) {
+      if (!route.exact) return null;
+      if (hasArrived(player.nav, pos, route.points.at(-1), { floor: route.floors.at(-1), places })) {
+        return faceDestination(dt, player, destination);
+      }
+    }
     // Yaw 0 looks toward -Z, so forward is (-sin yaw, -cos yaw).
     const error = wrap(Math.atan2(-dx, -dz) - player.yaw);
     player.yaw += Math.sign(error) * Math.min(Math.abs(error), TURN_RATE * dt);

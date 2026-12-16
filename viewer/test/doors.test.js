@@ -60,6 +60,10 @@ test('model preloading respects Save Data, slow links and the active route', () 
   assert.equal(allowPrefetch({ saveData: true }), false);
   assert.equal(allowPrefetch({ effectiveType: '3g' }), false);
   assert.equal(allowPrefetch({ downlink: 1.5 }), false);
+  assert.equal(allowPrefetch({ downlink: 1.5 }, '127.0.0.1'), true);
+  assert.equal(allowPrefetch({ effectiveType: '3g' }, 'localhost'), true);
+  assert.equal(allowPrefetch({ saveData: true }, 'localhost'), false);
+  assert.equal(allowPrefetch({ downlink: 1.5 }, 'localhost.example.org'), false);
   assert.equal(allowPrefetch({ effectiveType: '4g', downlink: 10 }), true);
   const near = { via: portal };
   const far = { via: { ...portal, id: 'far', position: [19, 0, 1] } };
