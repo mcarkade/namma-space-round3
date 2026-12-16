@@ -129,6 +129,18 @@ test('AR tolerates hand movement but not a 55 cm vertical snap at the destinatio
   assert.match(elements['ar-detail'].textContent, /arrived/);
 });
 
+test('a reachable landing still requires stepping off the last tread', () => {
+  const grid = twoFloors();
+  grid.data.fill(125, 0, 17 * grid.width);
+  const step = { x: 2, y: 0.125, z: 1.45 };
+  const measured = { ...step, y: 0.03 };
+  assert.ok(canWalkLastStep(grid, step, door.position));
+  assert.equal(hasArrived(grid, step, door.position), false);
+  assert.equal(hasArrived(grid, step, door.position, { measured }), false);
+  const landing = { x: 2, y: 0, z: 1.88 };
+  assert.ok(hasArrived(grid, landing, door.position, { measured: { ...landing, y: 0.13 } }));
+});
+
 test('AR rejects arrival 45 cm up the stairs even when the phone is held low', () => {
   const grid = twoFloors();
   grid.data.fill(450, 0, 17 * grid.width);

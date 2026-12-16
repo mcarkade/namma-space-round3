@@ -178,6 +178,8 @@ def main():
 
     c = np.array([im.projection_center() for im in rec.images.values() if im.has_pose])
     align["scale_to_metres"] *= k
+    if "translation" in align:
+        align["translation"] = (k * np.asarray(align["translation"]) - [0.0, base, 0.0]).tolist()
     align["camera_height_m"] = round(float(np.mean(list(cam_h.values()))), 3)
     align["floors"] = [{"y": round(level[f], 3), "cameras": int(len(cams(f))), "folder": f"floor{f}",
                         "name": names[f], "code": codes[f]}

@@ -1,6 +1,8 @@
 /** Geometry along a walking route: a polyline of [x, y, z] floor points from the router. */
 import { FLOOR_TOLERANCE } from './ar-math.js';
 
+const ARRIVAL_LEVEL_TOLERANCE = 0.08; // Allow floor noise, but stop on the landing, not one tread early.
+
 function reaches(nav, pos, [x, y, z]) {
   const step = nav.move(pos.x, pos.y, pos.z, x - pos.x, z - pos.z);
   return step.y === y && Math.hypot(step.x - x, step.z - z) < 0.05;
@@ -37,7 +39,8 @@ export function hasArrived(nav, pos, end, { floor, places = [], measured, wasHer
   const at = measured ?? pos;
   const distance = Math.hypot(at.x - x, at.z - z);
   const dy = (at.y ?? pos.y) - y;
-  if (measured && Math.max(Math.abs(dy), Math.abs(pos.y - y)) > FLOOR_TOLERANCE) return false;
+  if (Math.abs(pos.y - y) > ARRIVAL_LEVEL_TOLERANCE) return false;
+  if (measured && Math.abs(dy) > FLOOR_TOLERANCE) return false;
   if (Math.hypot(distance, dy) > 1 + margin || !canWalkLastStep(nav, pos, end, { radius: 1 + margin, measured })) return false;
   return closestToPlace(at, end, floor, places, margin);
 }

@@ -994,7 +994,10 @@ await page.context().close();
     if (url.endsWith('pois.json')) return r.fulfill({ json: [inside, goal] });
     if (url.endsWith('manifest.json')) {
       const data = await (await r.fetch({ url })).json();
-      return r.fulfill({ json: { ...data, name: 'Gallery exhibition hall' } });
+      return r.fulfill({ json: {
+        ...data, name: 'Gallery exhibition hall', background: '#979290', verticalFov: 57,
+        splatScale: 0.99, splatPosition: [0.1, -0.04, 0.02], showWalkway: false,
+      } });
     }
     if (url.endsWith('tour.json')) await waitForOpening;
     return r.continue({ url });
@@ -1038,6 +1041,12 @@ await page.context().close();
   release();
   await t.waitForFunction(() => window.__viewer?.manifest.id === 'test-gallery' && __viewer.wayfinding.route?.exact);
   const entry = await pos(t);
+  check(await V(t, () => {
+    const { mesh, renderer, THREE, camera, wayfinding } = __viewer;
+    return mesh.position.distanceTo(new THREE.Vector3(0.1, -0.04, 0.02)) < 1e-7 &&
+      mesh.scale.equals(new THREE.Vector3(0.99, 0.99, 0.99)) && camera.fov === 57 &&
+      renderer.getClearColor(new THREE.Color()).getHexString() === '979290' && !wayfinding.showWalkway;
+  }), 'the new room applies its own mesh alignment and view settings, leaving routes in world coordinates');
   check(requests.join() === 'GET,HEAD' && await V(t, () => sessionStorage.getItem('test-release') === 'true'),
     'crossing releases the old GPU context and reuses the gallery after a version check');
   check(entry.x === 2.5 && entry.z === 0.95 && entry.yaw === Math.PI &&

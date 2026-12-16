@@ -95,6 +95,13 @@ export async function loadManifest(id) {
     splatUrl: `${base}/${m.splat}`,
     splats: (storeys ?? [m.splat]).map((name) => ({ name, url: `${base}/${name}` })),
     splatQuaternion: m.splatQuaternion ?? [0, 0, 0, 1],
+    splatPosition: Array.isArray(m.splatPosition) && m.splatPosition.length === 3 &&
+      m.splatPosition.every(Number.isFinite) ? m.splatPosition : [0, 0, 0],
+    splatScale: Number.isFinite(m.splatScale) && m.splatScale > 0 ? m.splatScale : 1,
+    background: /^#[a-f0-9]{6}$/i.test(m.background) ? m.background : '#0b0d11',
+    verticalFov: Number.isFinite(m.verticalFov) && m.verticalFov > 0 && m.verticalFov < 180 ? m.verticalFov : undefined,
+    showWalkway: m.showWalkway !== false,
+    surfaces: Array.isArray(m.surfaces) ? m.surfaces : [],
     eyeHeight: m.eyeHeight ?? 1.4,
     spawn: { position: m.spawn?.position ?? mid, yaw: m.spawn?.yaw ?? 0 },
     floors,

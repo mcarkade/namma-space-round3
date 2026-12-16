@@ -211,9 +211,14 @@ def test_raked_hall_with_level_stretches():
     base_dy, base_scale, base_tilt = errors(d, truth)
 
     d, truth = scene(roll_bias=3)
+    original = np.array([im.centre.copy() for im in Reconstruction(d / "sparse").images.values()])
     build(d, survey(d, LEVEL))
     dy, scale_err, tilt = errors(d, truth)
-    info = json.loads((d / "alignment.json").read_text())["stepped_floor"]
+    alignment = json.loads((d / "alignment.json").read_text())
+    predicted = alignment["scale_to_metres"] * original @ np.asarray(alignment["rotation"]).T + alignment["translation"]
+    actual = np.array([im.centre for im in Reconstruction(d / "sparse").images.values()])
+    np.testing.assert_allclose(actual, predicted, atol=1.e-7)
+    info = alignment["stepped_floor"]
     print(f"  default: tilt {base_tilt:.1f} deg, heights off by {base_dy:.2f} m rms, scale {base_scale:+.1f}%; "
           f"level stretches: tilt {tilt:.2f} deg, {dy:.3f} m rms, scale {scale_err:+.2f}%; "
           f"floor patch was {info['floor_tilt_deg']} deg from the camera estimate")

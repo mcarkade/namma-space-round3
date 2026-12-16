@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as Spark from '@sparkjsdev/spark';
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import { Player } from './player.js';
+import { addSurfaces } from './surfaces.js';
 import { nearestFloorIndex } from './nav.js';
 import { Input } from './input.js';
 import { bindMapInput } from './map-input.js';
@@ -53,6 +54,7 @@ let linkedPlace = null; // ?poi=<id>: directions to it start when the visitor en
 let arNavigation = null;
 let arActive = false; // the 3D view is paused while AR directions run
 let canOpenAr = false;
+let removeSurfaces;
 let guide = null; // "Guide me": walks the route hands-free until the visitor moves, looks or clears it
 let guideLook = 0; // px of mouse or touch look since the guide started; a deliberate look takes over
 let guideStuck = 0; // s the guided walker has pressed forward without moving
@@ -78,6 +80,7 @@ function releaseScene() {
     group?.children[0]?.material.dispose();
   }
   spark?.dispose();
+  removeSurfaces?.();
   for (const m of meshes) m?.dispose();
   meshes.length = floorLoads.length = 0;
   mesh = null;
@@ -107,6 +110,10 @@ async function boot() {
 
   const id = await resolveSceneId(params);
   manifest = await loadManifest(id);
+  renderer.setClearColor(manifest.background, 1);
+  camera.fov = manifest.verticalFov ?? FOV;
+  camera.updateProjectionMatrix();
+  removeSurfaces = addSurfaces(scene, manifest);
   const sceneList = loadSceneList();
   sceneList.then((list) => showSceneList(list, id));
   const optionalList = (file) => fetch(`${manifest.base}/${file}`)
@@ -316,6 +323,8 @@ function prepareFloor(i, progress = () => {}, crossing = false) {
       if (released) return m.dispose();
       if (!m.numSplats && !m.packedSplats?.lodSplats?.numSplats) throw new Error('Empty splat file');
       m.quaternion.fromArray(manifest.splatQuaternion);
+      m.position.fromArray(manifest.splatPosition);
+      m.scale.setScalar(manifest.splatScale);
       m.visible = false;
       scene.add(m);
       meshes[i] = m;
@@ -829,7 +838,7 @@ function setupUi() {
   };
   labels.checked = settings.labels ?? true;
   mini.checked = settings.mini ?? true;
-  walk.checked = settings.walkway ?? true;
+  walk.checked = settings.walkway ?? manifest.showWalkway;
   hint.checked = settings.hint ?? true;
   showOptions();
   labels.addEventListener('change', () => (showOptions(), saveSettings({ labels: labels.checked })));
