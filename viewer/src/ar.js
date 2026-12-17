@@ -4,12 +4,15 @@ import { alignmentPair, alignmentPlaces, nearestPlace, pointTarget } from './ar-
 import { ArPicker } from './ar-picker.js';
 import { canWalkLastStep, cumulative, hasArrived, nextCue, pointAt, routeProgress } from './path.js';
 import { nearestFloorIndex } from './nav.js';
+import { wallLines } from './floor-tint.js';
 import { WALK_SPEED } from './player.js';
 import { onFloor } from './transfers.js';
 import { metres } from './navigation-ui.js';
 import { $, toast } from './ui.js';
 import { say } from './voice.js';
 
+const avgX = (touches) => [...touches].reduce((s, t) => s + t.clientX, 0) / touches.length;
+const avgY = (touches) => [...touches].reduce((s, t) => s + t.clientY, 0) / touches.length;
 const cm = (m) => (m < 1 ? `${Math.round(m * 100)} cm` : metres(m));
 
 /*
@@ -81,6 +84,54 @@ export class ArNavigation {
     });
     $('ar-place').addEventListener('click', () => this.picker.open(this));
     $('ar-exit').addEventListener('click', () => this.session?.end());
+    this.overlay.addEventListener('touchstart', (e) => this.dragStart(e), { passive: true });
+    this.overlay.addEventListener('touchmove', (e) => this.dragMove(e), { passive: true });
+    this.overlay.addEventListener('touchend', () => this.dragEnd());
+  }
+
+  /**
+   * Lining up by hand: the yellow lines are the foot of the model's walls. One finger sideways turns them about
+   * where you stand; two fingers slide them. Put them on the real walls and the arrows are right.
+   */
+  dragStart(e) {
+    if (this.phase !== 'guide' || !this.T || e.target.closest('button, input, select, a, [role="dialog"]')) return;
+    this.drag = { touches: e.touches.length, x: avgX(e.touches), y: avgY(e.touches) };
+    this.showEdges(true);
+  }
+
+  dragMove(e) {
+    const d = this.drag;
+    if (!d || !this.T || !this.viewer || !this.orientation) return;
+    if (e.touches.length !== d.touches) { this.drag = { touches: e.touches.length, x: avgX(e.touches), y: avgY(e.touches) }; return; }
+    const x = avgX(e.touches), y = avgY(e.touches), dx = x - d.x, dy = y - d.y;
+    d.x = x; d.y = y;
+    const P = [this.viewer[0], 0, this.viewer[2]];
+    if (d.touches === 1) {
+      const here = toModel(this.T, P);
+      this.T = shiftTo({ yaw: this.T.yaw + (dx / innerWidth) * 0.9, t: this.T.t }, here, P);
+    } else {
+      const q = this.orientation;
+      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(q).setY(0).normalize();
+      const ahead = new THREE.Vector3(0, 0, -1).applyQuaternion(q).add(new THREE.Vector3(0, 1, 0).applyQuaternion(q)).setY(0).normalize();
+      const k = 3 / innerWidth; // m per pixel
+      const v = right.multiplyScalar(dx * k).addScaledVector(ahead, -dy * k);
+      const [rx, , rz] = toModel({ yaw: this.T.yaw, t: [0, 0, 0] }, [v.x, 0, v.z]);
+      this.T = { ...this.T, t: [this.T.t[0] - rx, this.T.t[1], this.T.t[2] - rz] };
+    }
+    this.applyTransform();
+  }
+
+  dragEnd() {
+    if (!this.drag) return;
+    this.drag = null;
+    this.replanAt = 0;
+    this.showEdges(false, 4000);
+  }
+
+  showEdges(on, hideAfter = 0) {
+    clearTimeout(this.edgeTimer);
+    if (this.edges) this.edges.visible = on || hideAfter > 0;
+    if (hideAfter) this.edgeTimer = setTimeout(() => { if (this.edges && !this.drag) this.edges.visible = false; }, hideAfter);
   }
 
   /** Call straight from a tap: the browser only opens AR inside the user's gesture. */
@@ -209,6 +260,7 @@ export class ArNavigation {
     this.note = note;
     // Walking needs only the route card and Exit; starting needs only one line of text.
     $('ar-actions').hidden = phase === 'guide' || phase === 'start';
+    this.overlay.classList.toggle('walking', phase === 'guide' || phase === 'start');
     if (phase === 'start') {
       $('ar-phase').hidden = $('ar-result').hidden = true;
       $('ar-step').textContent = 'Hold the phone up, facing the way the 3D view faced. Lining up…';
@@ -388,8 +440,18 @@ export class ArNavigation {
     const [px, , pz] = this.viewer;
     this.T = shiftTo({ yaw, t: [0, 0, 0] }, this.startGuess, [px, 0, pz]);
     this.setTransform();
+    if (!this.edges || this.edgesY !== this.startGuess[1]) {
+      this.edges?.geometry.dispose();
+      if (this.edges) this.routeGroup.remove(this.edges);
+      this.edgesY = this.startGuess[1];
+      this.edges = new THREE.LineSegments(wallLines(this.nav, this.edgesY),
+        new THREE.LineBasicMaterial({ color: 0xffd23f, transparent: true, depthTest: false, depthWrite: false }));
+      this.edges.renderOrder = 5;
+      this.routeGroup.add(this.edges);
+    }
     this.setPhase('guide');
-    this.flash('Follow the arrows on the floor.', 3000);
+    this.showEdges(true, 12000);
+    this.flash('Yellow lines off the walls? Swipe to turn, two fingers to slide.', 8000);
   }
 
   flash(text, duration = 4000) {
@@ -407,6 +469,10 @@ export class ArNavigation {
     this.direction('');
     $('ar-detail').textContent = 'Finding a walking route…';
     $('ar-cue').textContent = '';
+    this.applyTransform();
+  }
+
+  applyTransform() {
     const { yaw, t } = this.T;
     this.routeGroup.matrix.makeRotationY(-yaw).multiply(new THREE.Matrix4().makeTranslation(-t[0], -t[1], -t[2]));
     this.routeGroup.matrixWorldNeedsUpdate = true;

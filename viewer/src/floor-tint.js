@@ -176,6 +176,29 @@ function floorGeometry(nav) {
   return g;
 }
 
+/** Line segments along the foot of every wall on the floor at height `y`, for lining AR up with real walls. */
+export function wallLines(nav, y) {
+  const { width: W, depth: D, cell } = nav, wall = wallMask(nav), out = [];
+  for (let l = 0; l < nav.layers; l++) {
+    for (let r = 0; r < D; r++) {
+      for (let c = 0; c < W; c++) {
+        const h = nav.heightAtCell(l, c, r);
+        if (h === null || Math.abs(h - y) > 0.6) continue;
+        const x0 = nav.x0 + c * cell, z0 = nav.z0 + r * cell, x1 = x0 + cell, z1 = z0 + cell, f = h + 0.02;
+        for (const [dc, dr, xa, za, xb, zb] of [[-1, 0, x0, z0, x0, z1], [1, 0, x1, z0, x1, z1], [0, -1, x0, z0, x1, z0], [0, 1, x0, z1, x1, z1]]) {
+          const nc = c + dc, nr = r + dr;
+          if (nav.probeCell(nc, nr, h, 0.5, 0.5) !== null) continue;
+          if (nc >= 0 && nr >= 0 && nc < W && nr < D && !wall[nr * W + nc]) continue;
+          out.push(xa, f, za, xb, f, zb);
+        }
+      }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(out, 3));
+  return g;
+}
+
 /**
  * Vertical quads where the floor meets a wall or an unfilmed room. Islands inside the floor, such as
  * counters or holes left by the capture, hide nothing: a tall false wall in an open lobby cuts the tint.

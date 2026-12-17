@@ -64,7 +64,7 @@ function simulateAr(t, grid, start, destination, pins) {
     nav: grid, floors, route, places: pins, along: cumulative(route.points), destination,
     way: { floorName: (i) => floors[i].name, placed: pins },
     phase: 'guide', checkFloor: 0, T: { yaw: 0, t: [0, 0, 0] }, heights: [1.4],
-    marks: [], routeGroup: new Object3D(), checkButton: {}, reticle: new Object3D(), renderer: { render() {} },
+    marks: [], routeGroup: new Object3D(), checkButton: {}, overlay: { classList: { toggle() {} } }, reticle: new Object3D(), renderer: { render() {} },
     chevrons: Array.from({ length: 10 }, () => new Object3D()),
     plan() { assert.fail('following a short route should not trigger replanning'); },
   });
