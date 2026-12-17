@@ -3,9 +3,10 @@
 // plus the route, POIs and player marker.
 //
 // The corner map turns with the walker, so ahead is always up. The full map is
-// turned once per scene so the building's long axis runs along the screen's
-// long side, which fills the screen instead of leaving a thin strip.
-import { levelHeights, nearestFloorIndex } from './nav.js';
+// turned once per scene so the walls stand square to the screen and the
+// building's long side runs along the screen's long side.
+import { NOT_WALKABLE, levelHeights, nearestFloorIndex } from './nav.js';
+import { applyLink } from './transfers.js';
 
 const RANGE = 1.2; // metres either side of the level height that still count as "this level"
 const SMALL_VIEW = 7; // metres from the player to the minimap edge
@@ -32,6 +33,16 @@ export function toWorld(v, px, py) {
   return [(v.d * dx - v.c * dy) / det, (v.a * dy - v.b * dx) / det];
 }
 
+function drawPlan(ctx, plan) {
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.globalAlpha = 0.64;
+  ctx.transform(plan.a, plan.b, -plan.b, plan.a, plan.tx, plan.tz);
+  ctx.drawImage(plan.picture, 0, 0);
+  ctx.restore();
+}
+
 /** Screen angle of the walker's forward direction before any map rotation. */
 const headingAngle = (yaw) => Math.atan2(-Math.cos(yaw), -Math.sin(yaw)); // forward = (-sin, -cos) on (x, z)
 
@@ -41,7 +52,7 @@ export function drawLabels(map, active, suggested) {
   const view = map.bigView;
   const { clientWidth: width, clientHeight: height } = ctx.canvas;
   const dpr = ctx.canvas.width / width;
-  const pins = (map.pois[view.li] ?? []).map((poi) => {
+  const pins = map.bigPois(view.li).map((poi) => {
     const [px, py] = toScreen(view, poi.position[0], poi.position[2]);
     return { x: px / dpr, y: py / dpr, poi };
   }).filter(({ x, y }) => x >= 0 && x <= width && y >= 0 && y <= height);
@@ -122,6 +133,36 @@ export function smallLabels(pins, dots, { width, height, gap, half, near, measur
   return labelled;
 }
 
+/**
+ * Dominant wall direction of a walkable mask (row-major, width x depth), in radians within [-pi/4, pi/4].
+ * Edge gradients of the lightly blurred mask vote with angle x4, so walls at right angles agree.
+ */
+export function wallAngle(mask, width, depth, blur = 2) {
+  const W = width + 1, sum = new Float64Array(W * (depth + 1));
+  for (let r = 0; r < depth; r++) {
+    for (let c = 0; c < width; c++) {
+      sum[(r + 1) * W + c + 1] = mask[r * width + c] + sum[r * W + c + 1] + sum[(r + 1) * W + c] - sum[r * W + c];
+    }
+  }
+  const box = (r, c) => {
+    const r0 = Math.max(0, r - blur), r1 = Math.min(depth, r + blur + 1);
+    const c0 = Math.max(0, c - blur), c1 = Math.min(width, c + blur + 1);
+    return sum[r1 * W + c1] - sum[r0 * W + c1] - sum[r1 * W + c0] + sum[r0 * W + c0];
+  };
+  let vc = 0, vs = 0;
+  for (let r = 1; r < depth - 1; r++) {
+    for (let c = 1; c < width - 1; c++) {
+      const gx = box(r, c + 1) - box(r, c - 1), gz = box(r + 1, c) - box(r - 1, c);
+      const w = gx * gx + gz * gz;
+      if (!w) continue;
+      const a = 4 * Math.atan2(gz, gx);
+      vc += w * Math.cos(a);
+      vs += w * Math.sin(a);
+    }
+  }
+  return vc || vs ? Math.atan2(vs, vc) / 4 : 0;
+}
+
 export class Minimap {
   /**
    * @param {import('./nav.js').NavGrid} nav
@@ -149,6 +190,30 @@ export class Minimap {
     const gap = Math.min(...ys.slice(1).map((y, i) => y - ys[i]));
     this.band = Number.isFinite(gap) ? 0.3 * gap : Infinity;
     this.walker = undefined;
+    this.joined = []; // areas behind doors, drawn in place on the full map
+  }
+
+  /**
+   * Show the areas behind doors on the full map, placed by their door links.
+   * @param {{map: Minimap, link: object, level: number, farLevel: number, area: object}[]} areas
+   */
+  join(areas) {
+    this.joined = areas.map((j) => ({
+      ...j,
+      turn: Math.atan2(j.link.sin, j.link.cos),
+      pois: (j.map.pois[j.farLevel] ?? []).map((p) => {
+        const [x, z] = applyLink(j.link, p.position[0], p.position[2]);
+        return { ...p, position: [x, p.position[1], z], source: p, area: j.area };
+      }),
+    }));
+    this.axis = undefined;
+  }
+
+  /** Pins on the full map: this area's, then those of the areas joined to this level. */
+  bigPois(li) {
+    const own = this.pois[li] ?? [];
+    const far = this.joined.filter((j) => j.level === li).flatMap((j) => j.pois);
+    return far.length ? [...own, ...far] : own;
   }
 
   /** The editor shares the floor rasters but keeps its own pins, pan and zoom. */
@@ -215,25 +280,63 @@ export class Minimap {
     return lv;
   }
 
-  /** Angle of the building's long axis on (x, z), from the walkable cells of every level. */
+  /** The wall direction along the building's longer side, on (x, z). */
   longAxis() {
-    if (this.axis !== undefined) return this.axis;
-    let n = 0, mx = 0, mz = 0, sxx = 0, szz = 0, sxz = 0;
-    for (let i = 0; i < this.levels.length; i++) {
-      const { cells } = this.level(i);
-      for (let k = 0; k < cells.length; k += 2) {
-        // Welford-style running moments keep large coordinates accurate.
-        n++;
-        const dx = cells[k] - mx, dz = cells[k + 1] - mz;
-        mx += dx / n;
-        mz += dz / n;
-        sxx += dx * (cells[k] - mx);
-        szz += dz * (cells[k + 1] - mz);
-        sxz += dx * (cells[k + 1] - mz);
-      }
-    }
-    this.axis = n > 1 ? 0.5 * Math.atan2(2 * sxz, sxx - szz) : 0;
+    if (this.axis === undefined) this.axis = this.axisWith(this.joined);
     return this.axis;
+  }
+
+  /** The long-axis angle when `joined` areas are drawn beside this one. */
+  axisWith(joined) {
+    const { nav } = this, n = nav.width * nav.depth, mask = new Uint8Array(n);
+    for (let i = 0; i < nav.layers * n; i++) if (nav.data[i] !== NOT_WALKABLE) mask[i % n] = 1;
+    const wall = wallAngle(mask, nav.width, nav.depth);
+    let u = 0, v = 0;
+    for (let i = 0; i < this.levels.length; i++) {
+      const [u0, v0, u1, v1] = this.extentWith(i, -wall, joined, false);
+      u = Math.max(u, u1 - u0);
+      v = Math.max(v, v1 - v0);
+    }
+    return v > u ? wall + Math.PI / 2 : wall;
+  }
+
+  /** Rotated extent of level `li` with the joined areas (and plans, if `plans`) around it. */
+  extentWith(li, angle, joined = this.joined, plans = this.showPlan) {
+    let [u0, v0, u1, v1] = this.rotatedExtent(li, angle);
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    const grow = (x, z, pad) => {
+      const u = cos * x - sin * z, v = sin * x + cos * z;
+      u0 = Math.min(u0, u - pad);
+      v0 = Math.min(v0, v - pad);
+      u1 = Math.max(u1, u + pad);
+      v1 = Math.max(v1, v + pad);
+    };
+    if (plans) for (const [x, z] of this.planImages.get(li)?.corners ?? []) grow(x, z, BIG_PAD);
+    for (const j of joined) {
+      if (j.level !== li) continue;
+      const [a0, b0, a1, b1] = j.map.rotatedExtent(j.farLevel, angle + Math.atan2(j.link.sin, j.link.cos));
+      const ou = cos * j.link.tx - sin * j.link.tz, ov = sin * j.link.tx + cos * j.link.tz;
+      u0 = Math.min(u0, a0 + ou);
+      v0 = Math.min(v0, b0 + ov);
+      u1 = Math.max(u1, a1 + ou);
+      v1 = Math.max(v1, b1 + ov);
+      if (plans) for (const [x, z] of j.map.planImages.get(j.farLevel)?.corners ?? []) grow(...applyLink(j.link, x, z), BIG_PAD);
+    }
+    return [u0, v0, u1, v1];
+  }
+
+  /** World (x, z) box around level `li`, its plan and the joined areas. */
+  boundsWith(li) {
+    const { nav } = this;
+    const pts = [[nav.x0, nav.z0], [nav.x0 + nav.width * nav.cell, nav.z0 + nav.depth * nav.cell]];
+    if (this.showPlan) pts.push(...(this.planImages.get(li)?.corners ?? []));
+    for (const j of this.joined) {
+      if (j.level !== li) continue;
+      const g = j.map.nav, x1 = g.x0 + g.width * g.cell, z1 = g.z0 + g.depth * g.cell;
+      for (const [x, z] of [[g.x0, g.z0], [x1, g.z0], [g.x0, z1], [x1, z1]]) pts.push(applyLink(j.link, x, z));
+    }
+    const xs = pts.map(([x]) => x), zs = pts.map(([, z]) => z);
+    return [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)];
   }
 
   /** Extent of a level's walkable cells after rotating by `angle`: [u0, v0, u1, v1] in metres. */
@@ -312,7 +415,7 @@ export class Minimap {
     return li;
   }
 
-  /** Redraw the large map for level `li`. */
+  /** Redraw the large map for level `li`, with the walker unless `player` is null. */
   drawBig(player, li) {
     const cv = this.els.big;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -327,17 +430,8 @@ export class Minimap {
     const axis = this.longAxis();
     const angle = cv.width >= cv.height ? -axis : Math.PI / 2 - axis;
     const plan = this.showPlan ? this.planImages.get(li) : null;
-    let [u0, v0, u1, v1] = this.rotatedExtent(li, angle);
-    if (plan) {
-      const cos = Math.cos(angle), sin = Math.sin(angle);
-      for (const [x, z] of plan.corners) {
-        const u = cos * x - sin * z, v = sin * x + cos * z;
-        u0 = Math.min(u0, u - BIG_PAD);
-        v0 = Math.min(v0, v - BIG_PAD);
-        u1 = Math.max(u1, u + BIG_PAD);
-        v1 = Math.max(v1, v + BIG_PAD);
-      }
-    }
+    const joined = this.joined.filter((j) => j.level === li);
+    const [u0, v0, u1, v1] = this.extentWith(li, angle);
     const fit = Math.min(cv.width / (u1 - u0), cv.height / (v1 - v0));
     // The extent's centre in rotated coordinates, turned back into world (x, z).
     const cu = (u0 + u1) / 2, cv0 = (v0 + v1) / 2;
@@ -346,11 +440,9 @@ export class Minimap {
     // Zoomed in (wheel or drag on the map), the view keeps its own centre.
     const zoom = this.zoom ?? 1;
     if (zoom > 1 && this.center) {
-      const { nav } = this;
-      const xs = plan?.corners.map(([x]) => x) ?? [];
-      const zs = plan?.corners.map(([, z]) => z) ?? [];
-      wx = Math.max(Math.min(nav.x0, ...xs), Math.min(Math.max(nav.x0 + nav.width * nav.cell, ...xs), this.center[0]));
-      wz = Math.max(Math.min(nav.z0, ...zs), Math.min(Math.max(nav.z0 + nav.depth * nav.cell, ...zs), this.center[1]));
+      const [x0, z0, x1, z1] = this.boundsWith(li);
+      wx = Math.max(x0, Math.min(x1, this.center[0]));
+      wz = Math.max(z0, Math.min(z1, this.center[1]));
     }
     this.center = [wx, wz];
     const scale = fit * zoom;
@@ -360,16 +452,21 @@ export class Minimap {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, cv.width, cv.height);
     ctx.setTransform(v.a, v.b, v.c, v.d, v.e, v.f);
-    if (plan) {
+    // Plans first, then every floor over them, this area's last.
+    const placed = (j, draw) => {
       ctx.save();
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.globalAlpha = 0.64;
-      ctx.transform(plan.a, plan.b, -plan.b, plan.a, plan.tx, plan.tz);
-      ctx.drawImage(plan.picture, 0, 0);
+      ctx.transform(j.link.cos, j.link.sin, -j.link.sin, j.link.cos, j.link.tx, j.link.tz);
+      draw();
       ctx.restore();
-      ctx.globalAlpha = 0.7;
-    }
+    };
+    const farPlans = joined.map((j) => this.showPlan && j.map.planImages.get(j.farLevel));
+    joined.forEach((j, k) => farPlans[k] && placed(j, () => drawPlan(ctx, farPlans[k])));
+    if (plan) drawPlan(ctx, plan);
+    joined.forEach((j, k) => placed(j, () => {
+      ctx.globalAlpha = farPlans[k] || plan ? 0.7 : 1;
+      j.map._drawLevel(ctx, j.farLevel);
+    }));
+    ctx.globalAlpha = plan ? 0.7 : 1;
     this._drawLevel(ctx, li);
     ctx.globalAlpha = 1;
     this._drawRoute(ctx, li, (4 * dpr) / scale);
@@ -382,7 +479,7 @@ export class Minimap {
       this.pinLabels = drawLabels(this, active);
     }
     this._drawRouteEnd(ctx, v, dpr, false);
-    if (this.playerLevel(player.pos.y) === li) {
+    if (player && this.playerLevel(player.pos.y) === li) {
       const [px, py] = toScreen(v, player.pos.x, player.pos.z);
       this._marker(ctx, px, py, headingAngle(player.yaw) + angle, dpr * 1.4);
     }
@@ -422,7 +519,7 @@ export class Minimap {
 
   _drawPois(ctx, view, dpr, small, walker) {
     const radius = (small ? 3.5 : 6) * dpr;
-    const pins = (this.pois[view.li] ?? []).map((poi) => {
+    const pins = (small ? this.pois[view.li] ?? [] : this.bigPois(view.li)).map((poi) => {
       const [px, py] = toScreen(view, poi.position[0], poi.position[2]);
       return { poi, px, py };
     }).filter(({ px, py }) => px >= 0 && px <= ctx.canvas.width && py >= 0 && py <= ctx.canvas.height);
@@ -471,7 +568,7 @@ export class Minimap {
       if (hit) return hit.poi;
     }
     let best = null, distance = 13 * canvas.width / rect.width;
-    for (const poi of this.pois[view.li] ?? []) {
+    for (const poi of small ? this.pois[view.li] ?? [] : this.bigPois(view.li)) {
       const [x, , z] = poi.position;
       const [sx, sy] = toScreen(view, x, z);
       const d = Math.hypot(sx - px, sy - py);

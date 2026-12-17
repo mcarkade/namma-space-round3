@@ -16,8 +16,8 @@
     <div id="hud" hidden>
       <div id="poi-pins" hidden></div>
       <div id="poi-aim" hidden aria-hidden="true"><span></span><output></output></div>
-      <button id="doorway" type="button" hidden aria-keyshortcuts="F">
-        <span></span><kbd aria-hidden="true">F</kbd>
+      <button id="doorway" type="button" hidden aria-keyshortcuts="E">
+        <span></span><kbd aria-hidden="true">E</kbd>
       </button>
       <div id="wayfinding-tools" class="wayfinding-actions" hidden>
         <button id="open-search" type="button" aria-haspopup="dialog" aria-keyshortcuts="/">Navigation <kbd aria-hidden="true">/</kbd></button>
@@ -51,6 +51,7 @@
         <span><kbd>M</kbd> map</span>
         <span id="wayfinding-hint"><kbd>/</kbd> search</span>
         <span id="wayfinding-hint-e"><kbd>E</kbd> place info</span>
+        <span id="floor-hint"><kbd>B</kbd> hold for walkable floor · <kbd>V</kbd> on/off</span>
         <span><kbd>Esc</kbd> menu</span>
       </div>
       <div id="toast" role="status" aria-live="polite"></div>
@@ -83,10 +84,10 @@
           <div><span class="keys"><kbd>Mouse</kbd></span><span>Look around</span></div>
           <div id="wayfinding-start-hint" hidden><span class="keys"><kbd>/</kbd></span><span>Find a place and get directions</span></div>
           <div><span class="keys"><kbd>M</kbd></span><span>Open the map</span></div>
+          <div id="floor-start-hint"><span class="keys"><kbd>B</kbd><kbd>V</kbd></span><span>Hold B to see walkable floor. V switches it</span></div>
           <div class="edit-only"><span class="keys"><kbd>T</kbd></span><span>Edit places on the map</span></div>
           <div><span class="keys"><kbd>Esc</kbd></span><span>Pause or resume</span></div>
         </div>
-        <p class="walk-note muted" hidden>The dotted white line shows where the camera walked.</p>
         <p class="touch-note">Drag the left side to walk and the right side to look around.<span id="touch-search-hint" hidden> Tap Navigation to find a place.</span></p>
         <nav id="scene-list" class="scene-list" aria-label="Places" hidden></nav>
       </div>
@@ -113,13 +114,28 @@
           </div>
           <label class="setting toggle" for="opt-labels">Place names <input id="opt-labels" type="checkbox" role="switch" checked /></label>
           <label class="setting toggle" for="opt-mini">Corner map <input id="opt-mini" type="checkbox" role="switch" checked /></label>
-          <label class="setting toggle" for="opt-walkway">Walking path <input id="opt-walkway" type="checkbox" role="switch" checked /></label>
+          <div class="setting">
+            <span id="floor-label">Walkable floor <kbd>V</kbd></span>
+            <div id="floor-pick" class="segmented" role="radiogroup" aria-labelledby="floor-label">
+              <button type="button" role="radio" data-mode="moving">While moving</button>
+              <button type="button" role="radio" data-mode="always">Always</button>
+              <button type="button" role="radio" data-mode="off">Off</button>
+            </div>
+          </div>
+          <label class="setting toggle" for="opt-voice">Spoken directions <input id="opt-voice" type="checkbox" role="switch" checked /></label>
           <label class="setting toggle" for="opt-hint">Controls bar <input id="opt-hint" type="checkbox" role="switch" checked /></label>
           <div class="setting field">
             <label for="sens">Look sensitivity <output id="sens-out">1.0×</output></label>
             <input id="sens" type="range" min="0.3" max="2.5" step="0.1" value="1" />
           </div>
         </div>
+        <div class="wayfinding-actions">
+          <button id="ar-phone" type="button" aria-controls="ar-qr" aria-expanded="false" hidden>Walk with AR on your Android phone</button>
+        </div>
+        <figure id="ar-qr" hidden>
+          <img alt="QR code that opens this place on a phone" />
+          <figcaption class="muted">Scan with an Android phone, open it in Chrome, then choose Walk with AR.</figcaption>
+        </figure>
         <nav id="pause-scene-list" class="scene-list" aria-label="Places" hidden></nav>
       </div>
     </section>
@@ -128,6 +144,7 @@
     <section id="map" class="screen" hidden>
       <div class="map-wrap">
         <header class="map-top">
+          <div id="map-areas" class="segmented" role="tablist" aria-label="Area" hidden></div>
           <div id="map-tabs" class="segmented" role="tablist" aria-label="Floor" hidden></div>
           <button id="map-close" type="button" aria-label="Close map" aria-keyshortcuts="M">Close <kbd aria-hidden="true">M</kbd></button>
         </header>
@@ -183,6 +200,7 @@
         </div>
       </section>
       <section id="place-info" hidden>
+        <p id="place-desc" hidden></p>
         <p id="place-meta" class="muted"></p>
         <img id="place-photo" hidden alt="" />
         <div class="wayfinding-actions">

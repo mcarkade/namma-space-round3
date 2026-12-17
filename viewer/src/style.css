@@ -74,7 +74,7 @@ button.primary:disabled { opacity: 0.45; cursor: default; }
 .eyebrow { display: flex; align-items: center; gap: 8px; margin: 0 0 16px; font-size: 15px; font-weight: 600; color: #d0e2ef; }
 .eyebrow svg { color: #8fe6f5; background: #183345; border-radius: 7px; }
 #loading .card { background: rgba(15, 21, 31, 0.82); }
-#loading.crossing :is(.controls, .walk-note, .touch-note, .scene-list, #start) { display: none; }
+#loading.crossing :is(.controls, .touch-note, .scene-list, #start) { display: none; }
 #loading.crossing #bar-text { margin-bottom: 0; }
 #scene-name { text-wrap: balance; overflow-wrap: anywhere; margin-bottom: 14px; }
 #loading.ready .bar { display: none; }
@@ -134,6 +134,7 @@ input[role="switch"]:checked::after { transform: translateX(16px); }
 /* ---------- full map ---------- */
 .map-wrap { width: min(96vw, 1240px); height: min(92dvh, 860px); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 12px; }
 .map-top { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; }
+#map-areas { grid-column: 1; justify-self: start; }
 #map-tabs { grid-column: 2; }
 #map-close { grid-column: 3; justify-self: end; display: inline-flex; align-items: center; gap: 8px; padding: 7px 10px 7px 16px; border-radius: 999px; font-size: 14px; font-weight: 500; }
 #map-close:hover { background: var(--glass-hover); }
@@ -186,7 +187,6 @@ body.no-mini #mini { display: none; }
 .wayfinding-actions kbd { margin: 0 0 0 8px; padding: 0 6px; color: var(--muted); background: rgba(255, 255, 255, 0.1); border-radius: 5px; }
 #hint.off, body.no-hint #hint { opacity: 0; }
 body.no-hint #hint { pointer-events: none; }
-.walk-note { margin: 14px 0 0; font-size: 13px; }
 body:not(.can-edit) .edit-only { display: none !important; }
 #toast {
   position: absolute; bottom: 74px; left: 50%; transform: translateX(-50%); max-width: min(90vw, 520px);
@@ -457,11 +457,15 @@ button.poi-pin { touch-action: manipulation; }
 #place-results [role="option"]:hover { background: rgba(255, 255, 255, 0.06); }
 #place-results [role="option"][aria-selected="true"] { background: rgba(255, 255, 255, 0.13); }
 #place-results small { display: block; color: var(--muted); }
+#place-results .description { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+#place-desc { margin: 0 0 6px; font-size: 14px; }
 #place-meta, #poi-location, #place-status { margin: 0 0 12px; font-size: 13px; }
 #place-photo { display: block; margin: 0 auto 14px; max-width: 100%; max-height: min(24dvh, 190px); border-radius: var(--r-sm); }
 #place-info:has(#place-qr:not([hidden])) #place-photo { display: none; }
-#place-qr { margin: 16px 0 0; text-align: center; font-size: 13px; }
-#place-qr img { display: block; width: min(225px, 100%); aspect-ratio: 1; margin: 0 auto 6px; border-radius: var(--r-sm); }
+#place-qr, #ar-qr { margin: 16px 0 0; text-align: center; font-size: 13px; }
+#ar-phone { margin-top: 14px; }
+:is(#place-qr, #ar-qr) img { display: block; width: min(225px, 100%); aspect-ratio: 1; margin: 0 auto 6px; border-radius: var(--r-sm); }
+#ar-qr img { width: 160px; }
 @media (max-width: 437px) {
   #place-info .wayfinding-actions:has(#poi-qr:not([hidden])) { display: grid; grid-template-columns: 1fr 1fr; }
   #place-info button { justify-content: center; }
@@ -583,7 +587,9 @@ button.poi-pin { touch-action: manipulation; }
 #touch-left, #touch-right { position: absolute; top: 0; bottom: 0; pointer-events: auto; touch-action: none; }
 #touch-left { left: 0; width: 45%; }
 #touch-right { right: 0; width: 55%; }
-#stick { position: absolute; width: 112px; height: 112px; margin: -56px 0 0 -56px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.35); background: rgba(255, 255, 255, 0.08); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); opacity: 0; transition: opacity 0.15s; }
+#stick { position: absolute; width: 112px; height: 112px; margin: -56px 0 0 -56px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.35); background: rgba(255, 255, 255, 0.08); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); opacity: 0.55; transition: opacity 0.15s;
+  /* At rest it waits in the corner so a visitor sees where to walk; a touch moves it under the thumb. */
+  left: calc(76px + env(safe-area-inset-left)); top: calc(100% - 142px - env(safe-area-inset-bottom)); }
 #stick.on { opacity: 1; }
 #knob { position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; border-radius: 50%; background: rgba(255, 255, 255, 0.6); transform: translate(-50%, -50%); }
 #touch-buttons { position: absolute; bottom: max(18px, env(safe-area-inset-bottom)); right: max(16px, env(safe-area-inset-right)); display: flex; gap: 8px; pointer-events: auto; }
@@ -596,7 +602,8 @@ button.poi-pin { touch-action: manipulation; }
   .map-wrap { width: 100%; }
   .map-top { grid-template-columns: 1fr auto; gap: 8px; }
   #map-tabs { grid-column: 1; justify-self: start; }
-  #map-close { grid-column: 2; }
+  #map-close { grid-column: 2; grid-row: 1; }
+  #map-areas { grid-column: 1 / -1; grid-row: 2; }
   .segmented button { padding: 6px 10px; }
   #debug { max-width: calc(100vw - 24px); overflow-x: auto; font-size: 9px; }
 }

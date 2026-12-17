@@ -34,9 +34,9 @@ The launcher assembles the tested app and the selected scene in `output/site/`. 
 - Click or tap any place label or map pin to open its details. With the mouse captured,
   aim at the label and click or press **E**. The card shows its floor and distance. Choose
   **Directions** to walk there or **Go there** to teleport.
-- Press **M** for the full map and use the tabs to change floors. Scroll to zoom and drag to pan.
+- Press **M** for the full map and use the tabs to change floors. Scroll to zoom and drag to pan. An area behind a door, such as the auditorium beyond door 3011, is drawn in place on the same map when both sides of the door have a photo plane (`<pin id>-plane` in `surfaces`); select one of its places for directions through the door. Without the planes, each area gets its own tab.
   Click or tap open floor to set a walking waypoint. The map marks the route endpoint in blue.
-  Close the map to follow the blue line, which replaces the dotted filmed path during a route.
+  Close the map to follow the blue line.
 - The cyan line marks the walking route. The panel shows remaining distance, estimated
   walking time at 1.3 m/s and the next floor change. Routes update when you leave the line.
   **Guide me** or **G** walks the route for you, up and down stairs, at walking pace. Moving, a deliberate look,
@@ -122,9 +122,9 @@ For example, a lobby pin named **Gallery entrance** with ID `gallery-door` and a
 {"scene":"lobby","entry":"gallery-door","name":"Lobby","action":"Exit gallery"}
 ```
 
-Publish both scenes in `scenes/index.json` and test both directions from the visitor URL. The `action` enables search one door away. Choose **Directions** to walk to the correct door. The distance shown is for that leg. Confirm the crossing to open the next view facing into the room, with directions to the selected place. While exploring freely, face the door within one metre and select the action or press **F**. On a phone, exit AR before crossing and align again on the other side.
+Publish both scenes in `scenes/index.json` and test both directions from the visitor URL. The `action` enables search one door away. Choose **Directions** to walk to the correct door. The distance shown is for that leg. Confirm the crossing to open the next view facing into the room, with directions to the selected place. While exploring freely, face the door within one metre and select the action or press **E**. On a phone, exit AR before crossing and align again on the other side.
 
-Closing the doorway prompt keeps your destination. Select the door again or press **F** there to continue. Choose **Cancel directions**, press **X** while walking or start a different route to clear that destination.
+Closing the doorway prompt keeps your destination. Select the door again or press **E** there to continue. Away from a door, **E** opens details for the place you aim at. Choose **Cancel directions**, press **X** while walking or start a different route to clear that destination.
 
 After Start, the viewer can preload one model in the background for a nearby door or the active route. It keeps the file compressed until you cross. This requires HTTPS or localhost, browser cache access and a server validator (ETag or Last-Modified). Files above 100 MB, Save Data and slow connections skip preloading. Add `&preload=0` to disable it. The next view still needs time to decode and draw.
 
@@ -208,7 +208,8 @@ floors. Walk these examples in the viewer to check the grid against visible room
   transform. Generate the walkable grid, places, spawn and camera path in the corrected coordinates.
   The optional `background` colour (`#RRGGBB`) shows through transparent areas. Choose it against
   the original footage. `verticalFov` sets the vertical field of view in degrees. `showWalkway: false`
-  hides the capture trace until a visitor turns it on. Directions still show when requested.
+  starts the walkable-floor tint off instead of showing it while the visitor moves. Visitors switch it
+  between while moving, always and off (menu: **Walkable floor**, or **V**) and hold **B** to see it at any time. Directions still show when requested.
   Optional `surfaces` hold photographs projected onto measured flat areas such as a stair tread.
   Each entry has a local `texture` filename (JPEG, PNG or WebP), four world-space `corners` and
   matching `uv` pairs. List corners in reading order as seen from the room. The triangles use
@@ -225,8 +226,8 @@ floors. Walk these examples in the viewer to check the grid against visible room
   floor height in millimetres (world Y), `-32768` = not walkable. Column runs along +X, row along +Z,
   cell centre `x = x0 + (col+0.5)*cell`, `z = z0 + (row+0.5)*cell`.
 - optional `tour.json`: `{step, points: [[x, eyeY, z, yaw, pitch], ...]}`, points `step` metres apart:
-  the filmed path. The viewer draws it as a dotted line on the floor (menu: **Walking path**) and
-  puts a walker that is boxed in on every side back on its nearest point.
+  the filmed path. The viewer puts a walker that is boxed in on every side back on its nearest point.
+  The light tint that shows the walkable floor while you walk, and fades when you stop, comes from `nav.bin`, not from this path.
 - optional `pois.json`: an array of places. IDs are stable and unique within a scene.
   Categories are `room`, `zone`, `item` and `facility`. Position is `[x, footY, z]` in
   metres and `floor` is the zero-based index in the manifest's `floors` array. An

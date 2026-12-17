@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { smallLabels } from '../src/minimap.js';
+import { smallLabels, wallAngle } from '../src/minimap.js';
 import { routeDetail } from '../src/wayfinding.js';
 
 const measure = (text) => text.length * 10;
@@ -41,4 +41,17 @@ test('a crowded corner map shows the nearest names without overlaps or clipping'
   }
   assert.ok(labels.every((l) => l.lx >= 0 && l.lx + l.w <= options.width), 'names stay on the map');
   assert.ok(labels.every((l) => l.py >= options.half && l.py + options.half <= options.height));
+});
+
+test('the big map squares to the walls, not to the principal axis of an irregular room', () => {
+  // A 10 degree hall with a side lobby: its principal axis is well off its walls.
+  const size = 240, mask = new Uint8Array(size * size), a = (10 * Math.PI) / 180;
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      const x = c - 120, z = r - 120;
+      const u = Math.cos(a) * x + Math.sin(a) * z, v = -Math.sin(a) * x + Math.cos(a) * z;
+      mask[r * size + c] = (Math.abs(u) < 80 && Math.abs(v) < 50) || (u > 20 && u < 60 && v > 0 && v < 100) ? 1 : 0;
+    }
+  }
+  assert.ok(Math.abs(wallAngle(mask, size, size) - a) < (1 * Math.PI) / 180);
 });

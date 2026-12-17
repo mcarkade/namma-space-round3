@@ -7,14 +7,16 @@ import { nearestFloorIndex } from './nav.js';
 import { Input } from './input.js';
 import { bindMapInput } from './map-input.js';
 import { Minimap } from './minimap.js';
+import { doorLink, invertLink } from './transfers.js';
 import { loadPlanFit, loadPlanImage } from './plan-fit.js';
 import { FrameStats } from './stats.js';
 import { PRESETS, ORDER, detectPreset, describeGpu, pixelRatio } from './quality.js';
 import { loadSettings, saveSettings } from './settings.js';
+import { setVoice, voiceAvailable } from './voice.js';
 import { ViewerError, resolveSceneId, loadSceneList, loadManifest, loadNav, loadDoorways, fetchBytes } from './scene.js';
 import { $, showScreen, setLoading, showError, toast, flashFloor, mb } from './ui.js';
 import { PoiStore } from './pois.js';
-import { NavigationUi } from './navigation-ui.js';
+import { NavigationUi, canShareQr } from './navigation-ui.js';
 import { Wayfinding } from './wayfinding.js';
 import { ArNavigation, arSupported } from './ar.js';
 import { alignmentPair } from './ar-places.js';
@@ -42,8 +44,10 @@ const settings = loadSettings();
 let quality = 'medium';
 let qualityMode = settings.quality ?? 'auto'; // 'auto' steps down on slow frames; a named preset stays put
 let sensitivity = settings.sensitivity ?? 1;
-let lockEverWorked = false;
 let mapLevel = 0;
+let mapArea = null; // null: this area on the big map; else an index into mapAreas
+let mapAreas = []; // { name, door, map, link }: the areas behind doors
+let venueMap = false; // true: they are drawn in place on this area's map, so no tabs
 let lastLevel = null;
 let framesRendered = 0;
 let tour = null;
@@ -60,6 +64,16 @@ let guideLook = 0; // px of mouse or touch look since the guide started; a delib
 let guideStuck = 0; // s the guided walker has pressed forward without moving
 let released = false;
 let warmAfter = Infinity;
+let unlockedAt = -Infinity; // when the mouse was last released by Escape or focus loss
+let blurAt = -Infinity;
+let cycleFloor = () => {};
+let floorMode = 'moving'; // walkable-floor tint: 'moving' (while walking), 'always' or 'off'; B shows it while held
+const FLOOR_MODES = ['moving', 'always', 'off'];
+const FLOOR_TOASTS = {
+  moving: 'Walkable floor: shown while you move',
+  always: 'Walkable floor: always on',
+  off: 'Walkable floor: off. Hold B to see it',
+};
 
 boot().catch(fatal);
 window.addEventListener('unhandledrejection', (e) => state === 'loading' && fatal(e.reason));
@@ -75,10 +89,9 @@ function releaseScene() {
   renderer.setAnimationLoop(null);
   window.removeEventListener('resize', onResize);
   wayfinding?.worker?.terminate();
-  for (const group of [wayfinding?.routeGroup, wayfinding?.walkGroup]) {
-    for (const line of group?.children ?? []) line.geometry.dispose();
-    group?.children[0]?.material.dispose();
-  }
+  wayfinding?.floorTint.dispose();
+  for (const line of wayfinding?.routeGroup.children ?? []) line.geometry.dispose();
+  wayfinding?.routeGroup.children[0]?.material.dispose();
   spark?.dispose();
   removeSurfaces?.();
   for (const m of meshes) m?.dispose();
@@ -160,6 +173,7 @@ async function boot() {
   selectFloor(firstMesh);
   input = new Input({
     isActive: () => state === 'playing' && !navigationUi?.open,
+    view: renderer.domElement,
     onLook: (dx, dy) => {
       if (guide && (guideLook += Math.abs(dx) + Math.abs(dy)) > 40) stopGuide();
       if (!guide) player.look(dx, dy, BASE_LOOK * sensitivity);
@@ -169,8 +183,8 @@ async function boot() {
   if (!tour) {
     wayfinding = new Wayfinding({
       player, minimap, camera, scene, store: await storeRequest,
-      walkway, notices: manifest.notices,
-      redrawMap: () => state === 'map' && minimap.drawBig(player, mapLevel),
+      notices: manifest.notices,
+      redrawMap: () => state === 'map' && drawMap(),
       onPin: (poi) => state === 'playing' && navigationUi.openInfo(poi),
     });
     navigationUi = new NavigationUi(wayfinding, {
@@ -178,8 +192,7 @@ async function boot() {
       mapFloor: () => state === 'map' ? mapLevel : null,
       onPlacesChanged: updatePlaceControls,
       suspend: () => {
-        input.reset();
-        player.stop();
+        stopWalking();
         $('touch').hidden = true;
         if (document.pointerLockElement) {
           navigationUnlockPending = true;
@@ -205,15 +218,16 @@ async function boot() {
     if (suggestionsRequest) suggestionsRequest.then((items) => navigationUi.editor.setSuggestions(items));
     if (namesRequest) namesRequest.then((items) => navigationUi.editor.setPlaceNames(items));
     if (!EDIT && wayfinding.placed.some((p) => p.connection?.action)) {
-      sceneList.then((list) => loadDoorways(wayfinding, list)).then((doors) => {
+      sceneList.then((list) => loadDoorways(wayfinding, list).then((doors) => {
         wayfinding.doors = doors;
         if (doors.length) lastLevel = null;
+        addMapAreas(doors, list);
         // A shared link may already have started a walking route to this door.
         if (wayfinding.destination && !wayfinding.transfer) {
           wayfinding.transfer = wayfinding.transferFor(wayfinding.destination);
         }
         if (navigationUi.open && navigationUi.mode === 'search') navigationUi.renderSearch();
-      });
+      }));
     }
   }
   buildMapTabs();
@@ -226,9 +240,9 @@ async function boot() {
         if (!image) return;
         minimap.planImages.set(index, image);
         navigationUi?.editor?.draw();
-        if (state === 'map' && mapLevel === index) {
+        if (state === 'map' && mapArea === null && mapLevel === index) {
           updatePlanToggle();
-          minimap.drawBig(player, mapLevel);
+          drawMap();
         }
       });
     }
@@ -387,7 +401,7 @@ function onResize() {
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(pixelRatio(quality));
   renderer.setSize(innerWidth, innerHeight, false);
-  if (state === 'map') minimap.drawBig(player, mapLevel);
+  if (state === 'map') drawMap();
 }
 
 // Auto mode: if the first seconds of play run slow, step the preset down once per window.
@@ -436,6 +450,7 @@ function warmNeighbour(now) {
 }
 
 let debugAt = 0;
+let tintFrom = null;
 function frame(now) {
   const t0 = performance.now();
   const dt = (now - last) / 1000;
@@ -460,9 +475,14 @@ function frame(now) {
     const active = state === 'playing' && !navigationUi.open;
     wayfinding.setViewActive(active);
     wayfinding.updateView(minimap.playerLevel(player.pos.y), Boolean(document.pointerLockElement));
+    const p = player.pos;
+    const speed = tintFrom && dt > 0 ? Math.hypot(p.x - tintFrom.x, p.z - tintFrom.z) / dt : 0;
+    tintFrom = { x: p.x, z: p.z };
+    wayfinding.floorTint.fade(dt, speed, input.showFloor ? 'always' : floorMode, active && !tour);
   }
   showStorey();
   renderer.render(scene, camera);
+  wayfinding?.floorTint.render(renderer, camera);
   framesRendered++;
   // intervals over 250 ms are tab switches / stalls, not rendering cost
   if (dt < 0.25) stats.push(dt * 1000, performance.now() - t0);
@@ -605,6 +625,7 @@ function updateHud() {
 function updateDebug() {
   const s = stats.summary(60);
   const p = player.pos;
+  const a = input.axes();
   const surfaces = nav ? nav.surfacesAt(p.x, p.z) : [];
   const surf = nav ? surfaces.map((h) => (h === null ? '-' : h.toFixed(2))).join(' / ') : 'n/a';
   let layer = -1; // the layer whose surface is nearest the feet
@@ -615,6 +636,7 @@ function updateDebug() {
     `${s.fps.toFixed(0)} fps  ${s.avg.toFixed(1)} ms (p95 ${s.p95.toFixed(1)}, max ${s.max.toFixed(1)})  cpu ${s.cpu.toFixed(1)} ms\n` +
     `pos ${p.x.toFixed(2)} ${p.y.toFixed(2)} ${p.z.toFixed(2)}  yaw ${((player.yaw * 180) / Math.PI).toFixed(0)}°\n` +
     `layer ${layer}  surfaces ${surf}\n` +
+    `keys ${[...input.keys].join(' ') || '-'}  forward ${a.fwd}  right ${a.right}  turn ${a.turn}  lock ${document.pointerLockElement ? 'on' : 'off'}${document.fullscreenElement ? '  fullscreen' : ''}\n` +
     `floor ${minimap ? minimap.levels[minimap.playerLevel(p.y)].name : '-'}  state ${state}${meshes.length > 1 ? `  storey splat ${meshes.indexOf(mesh) + 1}` : ''}\n` +
     `quality ${quality} (${qualityMode})  dpr ${renderer.getPixelRatio().toFixed(2)}  ${renderer.domElement.width}x${renderer.domElement.height}\n` +
     `splats ${(mesh?.packedSplats?.numSplats || mesh?.numSplats || 0).toLocaleString('en')}  active ${spark.activeSplats?.toLocaleString?.('en') ?? '?'}`;
@@ -622,20 +644,37 @@ function updateDebug() {
 
 /* ------------------------------------------------------------------ states */
 
+/**
+ * Resolves true once the view holds the mouse. Some browsers return no promise and report only through
+ * pointerlockchange or pointerlockerror; Chrome also refuses a request made within about a second of Escape.
+ */
+function lockOnce(el, options) {
+  return new Promise((resolve) => {
+    const done = (ok) => {
+      clearTimeout(timer);
+      document.removeEventListener('pointerlockchange', change);
+      document.removeEventListener('pointerlockerror', fail);
+      resolve(ok);
+    };
+    const change = () => document.pointerLockElement === el && done(true);
+    const fail = () => done(false);
+    const timer = setTimeout(() => done(document.pointerLockElement === el), 1500);
+    document.addEventListener('pointerlockchange', change);
+    document.addEventListener('pointerlockerror', fail);
+    try {
+      el.requestPointerLock(options)?.catch?.(fail);
+    } catch {
+      fail();
+    }
+  });
+}
+
 async function requestLock() {
   const el = renderer.domElement;
-  try {
-    await el.requestPointerLock({ unadjustedMovement: true });
-    return true;
-  } catch {
-    /* raw input unsupported or refused: try the plain request */
-  }
-  try {
-    await el.requestPointerLock();
-    return true;
-  } catch {
-    return false;
-  }
+  if (await lockOnce(el, { unadjustedMovement: true }) || document.pointerLockElement === el) return true;
+  // Raw input may be unsupported. Let the refusal's error event pass before the plain request.
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  return lockOnce(el);
 }
 
 async function enterPlay(captureMouse = true) {
@@ -664,6 +703,24 @@ async function enterPlay(captureMouse = true) {
 }
 
 /* ------------------------------------------------------------------ AR directions */
+
+/** QR code for this scene, to open on an Android phone and walk there with AR. */
+async function togglePhoneQr() {
+  const figure = $('ar-qr');
+  if (figure.hidden) {
+    const url = new URL(location.href);
+    url.search = url.hash = '';
+    url.searchParams.set('scene', manifest.id);
+    try {
+      const { renderSVG } = await import('uqr');
+      figure.querySelector('img').src = `data:image/svg+xml,${encodeURIComponent(renderSVG(url.href, { border: 4, ecc: 'M' }))}`;
+    } catch {
+      return toast('Could not show a QR code.');
+    }
+  }
+  figure.hidden = !figure.hidden;
+  $('ar-phone').setAttribute('aria-expanded', String(!figure.hidden));
+}
 
 function startAr() {
   const destination = wayfinding?.destination;
@@ -694,11 +751,17 @@ function endAr(position) {
   renderer.setAnimationLoop(frame);
 }
 
+/** Drop held keys and the guide, so the walker cannot keep moving without input. */
+function stopWalking() {
+  input?.reset();
+  stopGuide();
+  player?.stop();
+}
+
 function pause() {
   if (state !== 'playing' || navigationUi?.open) return;
   state = 'paused';
-  input.reset();
-  player.stop();
+  stopWalking();
   $('touch').hidden = true;
   showScreen('pause');
   if (document.pointerLockElement) document.exitPointerLock();
@@ -707,15 +770,82 @@ function pause() {
 function openMap() {
   if (state !== 'playing' || !minimap) return;
   state = 'map';
-  input.reset();
-  player.stop();
+  stopWalking();
   $('touch').hidden = true;
   if (document.pointerLockElement) document.exitPointerLock();
-  mapLevel = minimap.playerLevel(player.pos.y);
   showScreen('map');
+  showMapArea(null);
+}
+
+/** The big map's current area: this one (with the walker) or one behind a door. */
+const activeMap = () => mapArea === null ? minimap : mapAreas[mapArea].map;
+
+function drawMap() {
+  activeMap().drawBig(mapArea === null ? player : null, mapLevel);
+}
+
+function showMapArea(i) {
+  mapArea = i;
+  const map = activeMap();
+  mapLevel = i === null ? minimap.playerLevel(player.pos.y) : map.currentLevel(mapAreas[i].door.from.y);
   renderMapTabs();
-  minimap.resetZoom();
-  minimap.drawBig(player, mapLevel);
+  map.resetZoom();
+  drawMap();
+}
+
+/** One map tab per area behind a door, so the whole venue's places can be seen and chosen. */
+function addMapAreas(doors, scenes) {
+  for (const door of doors) {
+    const id = door.via.connection.scene;
+    const name = scenes.find((s) => s.id === id)?.name;
+    if (!name || mapAreas.some((a) => a.id === id)) continue;
+    const map = new Minimap(door.nav, door.floors, { big: $('map-canvas') });
+    map.pick = () => null; // waypoints only exist where the walker is
+    map.labels = minimap.labels;
+    map.showPlan = minimap.showPlan;
+    map.setPois(door.goals);
+    const link = doorLink(manifest.surfaces, door.via, door.surfaces, door.entrance);
+    const area = { id, name, door, map, link };
+    mapAreas.push(area);
+    loadManifest(id).then(async (next) => {
+      for (const [index, { overlay }] of await loadPlanFit(next)) {
+        const image = overlay && await loadPlanImage(next.base, overlay);
+        if (!image) continue;
+        map.planImages.set(index, image);
+        if (state === 'map' && (activeMap() === map || venueMap)) {
+          updatePlanToggle();
+          drawMap();
+        }
+      }
+    }).catch(() => {}); // the plan is optional; pins and walkable floor still show
+  }
+  joinVenue();
+  if (state === 'map') renderMapTabs();
+}
+
+/** One map for the whole venue: each area behind a door drawn where its door says it is. */
+function joinVenue() {
+  venueMap = mapAreas.length > 0 && mapAreas.every((a) => a.link);
+  if (!venueMap) return;
+  const joined = mapAreas.map((a) => ({
+    map: a.map, link: a.link, area: a, level: a.door.via.floor, farLevel: a.map.currentLevel(a.door.from.y),
+  }));
+  minimap.join(joined);
+  // Every area turns the venue the same way: as the area with the most floor would.
+  const size = (m) => m.levels.reduce((n, _, i) => n + m.level(i).cells.length, 0);
+  const anchor = joined.reduce((best, j) => (size(j.map) > size(best?.map ?? minimap) ? j : best), null);
+  if (anchor) {
+    const back = { map: minimap, link: invertLink(anchor.link), level: anchor.farLevel, farLevel: anchor.level };
+    minimap.axis = anchor.map.axisWith([back]) + Math.atan2(anchor.link.sin, anchor.link.cos);
+  }
+}
+
+/** Directions to a place in another area: walk to its door, cross, then continue there. */
+function directionsThrough(area, poi) {
+  const leg = wayfinding.transferFor(area.door.via, poi);
+  if (!leg) return toast('The connecting door is unavailable.');
+  closeMap(true);
+  wayfinding.directions(area.door.via, performance.now(), leg);
 }
 
 function closeMap(resume) {
@@ -729,39 +859,62 @@ function closeMap(resume) {
 
 function buildMapTabs() {
   const tabs = $('map-tabs');
-  tabs.hidden = minimap.levels.length < 2;
   tabs.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
     mapLevel = Number(b.dataset.i);
     renderMapTabs();
-    minimap.drawBig(player, mapLevel);
+    drawMap();
+  });
+  $('map-areas').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (b) showMapArea(b.dataset.area === '' ? null : Number(b.dataset.area));
   });
   $('map-plan').addEventListener('change', (e) => {
-    minimap.showPlan = e.target.checked;
-    minimap.resetZoom();
-    minimap.drawBig(player, mapLevel);
+    for (const map of [minimap, ...mapAreas.map((a) => a.map)]) map.showPlan = e.target.checked;
+    activeMap().resetZoom();
+    drawMap();
   });
 }
 
 function updatePlanToggle() {
-  $('map-plan-toggle').hidden = !minimap.planImages.has(mapLevel);
-  $('map-plan').checked = minimap.showPlan;
+  $('map-plan-toggle').hidden = !activeMap().planImages.has(mapLevel) &&
+    !(venueMap && minimap.joined.some((j) => j.level === mapLevel && j.map.planImages.size));
+  $('map-plan').checked = activeMap().showPlan;
 }
 
 function renderMapTabs() {
   updatePlanToggle();
-  const categories = new Set(minimap.pois[mapLevel]?.map((p) => p.category));
+  const map = activeMap();
+  const categories = new Set(map.bigPois(mapLevel).map((p) => p.category));
   const legend = $('map').querySelector('.legend');
   legend.hidden = !categories.size;
   for (const item of legend.children) item.hidden = !categories.has(item.dataset.category);
   const help = [];
-  if (wayfinding) help.push('Choose open floor for a waypoint.');
-  if (categories.size) help.push('Select a name or pin for details.');
+  if (mapArea !== null) help.push(`Select a place for directions through ${mapAreas[mapArea].door.via.name}.`);
+  else {
+    if (wayfinding) help.push('Choose open floor for a waypoint.');
+    if (categories.size) help.push('Select a name or pin for details.');
+    if (venueMap) help.push(`Select a place in ${mapAreas.map((a) => a.name).join(' or ')} for directions.`);
+  }
   help.push(IS_TOUCH ? 'Pinch to zoom. Drag to pan.' : 'Scroll to zoom. Drag to pan.');
   $('map-help').textContent = help.join(' ');
-  if (minimap.levels.length < 2) return;
-  const buttons = minimap.levels.map((l, i) => {
+  const areas = $('map-areas');
+  areas.hidden = !mapAreas.length || venueMap;
+  if (!areas.hidden) {
+    areas.replaceChildren(...[{ name: manifest.name }, ...mapAreas].map((a, k) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.role = 'tab';
+      b.dataset.area = k ? String(k - 1) : '';
+      b.setAttribute('aria-selected', String((k ? k - 1 : null) === mapArea));
+      b.textContent = a.name;
+      return b;
+    }));
+  }
+  $('map-tabs').hidden = map.levels.length < 2;
+  if (map.levels.length < 2) return;
+  const buttons = map.levels.map((l, i) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.role = 'tab';
@@ -779,8 +932,10 @@ function updatePlaceControls() {
     $(id).hidden = !places.length;
   }
   $('opt-labels').closest('label').hidden = !places.length && !wayfinding?.pins.length;
-  $('route-ar-hint').hidden = $('route-ar').hidden =
-    !canOpenAr || !places.some((a) => places.some((b) => alignmentPair(a, b)));
+  const arPlaces = places.some((a) => places.some((b) => alignmentPair(a, b)));
+  $('route-ar-hint').hidden = $('route-ar').hidden = !canOpenAr || !arPlaces;
+  // A computer cannot run AR: offer the same page on a phone, when the phone can reach this address.
+  $('ar-phone').hidden = canOpenAr || IS_TOUCH || !arPlaces || !canShareQr(location);
   if (state === 'map') renderMapTabs();
 }
 
@@ -791,17 +946,34 @@ function setupUi() {
       if (state === 'playing' && !arActive && !navigationUi.open) navigationUi.crossDoor();
     });
     $('route-ar').addEventListener('click', startAr);
+    $('ar-phone').addEventListener('click', togglePhoneQr);
     $('route-guide').addEventListener('click', () => (guide ? stopGuide() : startGuide()));
     arSupported().then((ok) => { canOpenAr = ok; updatePlaceControls(); });
   }
   $('start').addEventListener('click', () => state === 'menu' && enterPlay());
   $('resume').addEventListener('click', () => state === 'paused' && enterPlay());
-  renderer.domElement.addEventListener('click', () => {
+  // Left click captures the mouse; a drag-look that ends on the view is not a click.
+  // Right click releases it and keeps walking. Esc still opens the menu.
+  const view = renderer.domElement;
+  let downAt = null;
+  view.addEventListener('mousedown', (e) => {
+    if (e.button === 0) downAt = { x: e.clientX, y: e.clientY };
+    if (e.button !== 2 || state !== 'playing' || document.pointerLockElement !== view) return;
+    input.dragLook = true; // the unlock below then does not pause
+    document.exitPointerLock();
+    toast('Mouse released. Click the view to capture it again.');
+  });
+  view.addEventListener('contextmenu', (e) => e.preventDefault());
+  view.addEventListener('click', (e) => {
     if (state !== 'playing' || navigationUi?.open) return;
-    if (document.pointerLockElement === renderer.domElement && wayfinding?.aimed) {
+    const dragged = downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 5;
+    downAt = null;
+    if (document.pointerLockElement === view && wayfinding?.aimed) {
       navigationUi.openInfo(wayfinding.aimed);
-    } else if (!NO_LOCK && (lockEverWorked || params.get('door') === '1') && input.dragLook) {
-      requestLock();
+    } else if (!NO_LOCK && input.dragLook && !dragged) {
+      requestLock().then((ok) => {
+        if (!ok && state === 'playing' && !navigationUi?.open) toast('Click the view again to capture the mouse. Drag to look meanwhile.');
+      });
     }
   });
 
@@ -833,31 +1005,53 @@ function setupUi() {
   // Place names on the walls and the maps, and the corner map itself.
   const labels = $('opt-labels');
   const mini = $('opt-mini');
-  const walk = $('opt-walkway');
+  const floorPick = $('floor-pick');
   const hint = $('opt-hint');
   const showOptions = () => {
     document.body.classList.toggle('no-labels', !labels.checked);
     document.body.classList.toggle('no-mini', !mini.checked);
     document.body.classList.toggle('no-hint', !hint.checked);
     minimap.labels = labels.checked;
+    for (const { map } of mapAreas) map.labels = labels.checked;
     minimap.lastKey = '';
-    if (wayfinding) wayfinding.showWalkway = walk.checked;
+    for (const b of floorPick.querySelectorAll('button')) b.setAttribute('aria-checked', String(b.dataset.mode === floorMode));
   };
   labels.checked = settings.labels ?? true;
   mini.checked = settings.mini ?? true;
-  walk.checked = settings.walkway ?? manifest.showWalkway;
+  floorMode = FLOOR_MODES.includes(settings.floorMode) ? settings.floorMode
+    : settings.floor === false || !manifest.showWalkway ? 'off' : 'moving';
   hint.checked = settings.hint ?? true;
   showOptions();
   labels.addEventListener('change', () => (showOptions(), saveSettings({ labels: labels.checked })));
   mini.addEventListener('change', () => (showOptions(), saveSettings({ mini: mini.checked })));
-  walk.addEventListener('change', () => (showOptions(), saveSettings({ walkway: walk.checked })));
+  const setFloor = (mode) => {
+    floorMode = mode;
+    showOptions();
+    saveSettings({ floorMode });
+  };
+  floorPick.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (b) setFloor(b.dataset.mode);
+  });
+  cycleFloor = () => {
+    setFloor(FLOOR_MODES[(FLOOR_MODES.indexOf(floorMode) + 1) % FLOOR_MODES.length]);
+    toast(FLOOR_TOASTS[floorMode], 2200);
+  };
   hint.addEventListener('change', () => (showOptions(), saveSettings({ hint: hint.checked })));
-  // Without a filmed path (or without wayfinding) there is no line to show or explain.
-  walk.closest('label').hidden = !wayfinding || walkway.length < 2;
-  $('loading').querySelector('.walk-note').hidden = walk.closest('label').hidden || !walk.checked;
+  const voice = $('opt-voice');
+  voice.checked = settings.voice ?? true;
+  setVoice(voice.checked);
+  voice.addEventListener('change', () => (setVoice(voice.checked), saveSettings({ voice: voice.checked })));
+  voice.closest('label').hidden = !voiceAvailable || !wayfinding;
+  floorPick.closest('.setting').hidden = $('floor-hint').hidden = $('floor-start-hint').hidden = !wayfinding;
   $('opt-hint').closest('label').hidden = IS_TOUCH;
-  window.addEventListener('blur', pause);
-  document.addEventListener('visibilitychange', () => document.hidden && pause());
+  // Switching windows or tabs keeps play going: nothing may walk on alone, and a click recaptures the mouse.
+  window.addEventListener('blur', () => {
+    blurAt = performance.now();
+    stopWalking();
+  });
+  document.addEventListener('visibilitychange', () => document.hidden && stopWalking());
+  window.addEventListener('contextmenu', (e) => e.defaultPrevented || stopWalking());
   document.addEventListener('pointerlockchange', () => {
     if (document.pointerLockElement) {
       if (navigationUi?.open) {
@@ -866,7 +1060,6 @@ function setupUi() {
       } else {
         // The browser can deliver the unlock event after a fast relock.
         navigationUnlockPending = false;
-        lockEverWorked = true;
         input.dragLook = false;
       }
       return;
@@ -875,16 +1068,27 @@ function setupUi() {
       navigationUnlockPending = false;
       return;
     }
-    if (state === 'playing' && !input.dragLook && !navigationUi?.open) {
-      pause();
-    }
+    if (state !== 'playing' || navigationUi?.open) return;
+    stopWalking();
+    if (input.dragLook) return; // a right click released the mouse
+    // Chrome keeps the Escape that ends mouse capture to itself. An unlock while the page keeps focus is that
+    // Escape and opens the menu; one caused by switching windows or tabs is not.
+    input.dragLook = true;
+    const lostAt = unlockedAt = performance.now();
+    setTimeout(() => {
+      if (state === 'playing' && !document.pointerLockElement && document.hasFocus() && blurAt < lostAt - 250) pause();
+    }, 150);
   });
   document.addEventListener('keydown', (e) => {
     if (e.repeat || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || navigationUi?.open) return;
     if (e.code === 'Escape') {
       if (state === 'paused') {
         e.preventDefault();
-        enterPlay();
+        // Chrome may still deliver the Escape that released the mouse, after the unlock has paused.
+        if (performance.now() - unlockedAt < 300) return;
+        // Escape is not a user gesture, so the browser refuses mouse capture here. Walk and drag-look until a click.
+        enterPlay(false);
+        if (!IS_TOUCH) toast(NO_LOCK ? 'Drag to look around.' : 'Drag to look around. Click the view to capture the mouse.');
       } else if (state === 'map' || (state === 'playing' && (input.dragLook || IS_TOUCH))) {
         e.preventDefault();
         if (state === 'map') closeMap(false);
@@ -899,9 +1103,13 @@ function setupUi() {
       navigationUi.openSearch();
     } else if (state === 'playing' && e.code === 'KeyX' && wayfinding?.clear()) {
       e.preventDefault();
-    } else if (state === 'playing' && !arActive && navigationUi && e.code === 'KeyF') {
+    } else if (state === 'playing' && !arActive && navigationUi && e.code === 'KeyE' && !$('doorway').hidden) {
+      // E crosses at a door prompt; anywhere else it opens the aimed place.
       e.preventDefault();
       navigationUi.crossDoor();
+    } else if (state === 'playing' && e.code === 'KeyV' && wayfinding) {
+      e.preventDefault();
+      cycleFloor();
     } else if (state === 'playing' && e.code === 'KeyG' && wayfinding?.destination) {
       e.preventDefault();
       if (guide) stopGuide();
@@ -917,9 +1125,15 @@ function setupUi() {
     }
   });
 
-  bindMapInput(minimap, () => minimap.drawBig(player, mapLevel), (e) => {
+  bindMapInput(activeMap, drawMap, (e) => {
     if (!wayfinding || state !== 'map') return;
+    if (mapArea !== null) {
+      const poi = activeMap().pickPoi(e);
+      if (poi) directionsThrough(mapAreas[mapArea], poi);
+      return;
+    }
     const poi = minimap.pickPoi(e);
+    if (poi?.area) return directionsThrough(poi.area, poi.source);
     if (poi) return navigationUi.openInfo(poi);
     const hit = minimap.pick(e);
     if (!hit) return;
@@ -956,9 +1170,11 @@ function exposeDebug() {
     Spark, THREE, renderer, camera, scene, spark, meshes, player, nav, minimap, input, stats, manifest, wayfinding,
     get editorMap() { return navigationUi?.editor?.map; },
     get mesh() { return mesh; },
+    get mapAreas() { return mapAreas; },
     gpu: describeGpu(renderer.getContext()),
     get state() { return state; },
     get quality() { return quality; },
+    get floorMode() { return floorMode; },
     applyQuality,
     setLook(yaw, pitch = 0) { player.yaw = yaw; player.pitch = pitch; },
   };

@@ -2,7 +2,7 @@
 // knows nothing about the camera or the scene.
 const MOVE_KEYS = new Set([
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
-  'ShiftLeft', 'ShiftRight',
+  'ShiftLeft', 'ShiftRight', 'KeyB',
 ]);
 const TOUCH_GAIN = 2.5; // touch drag px count this much more than mouse px (look sensitivity is shared)
 const STICK_RADIUS = 56; // px
@@ -14,8 +14,10 @@ export class Input {
    * @param {object} o
    * @param {() => boolean} o.isActive  true while the player is in control
    * @param {(dx:number, dy:number) => void} o.onLook  raw pixel deltas
+   * @param {HTMLElement} o.view  the 3D view: a drag-look starts on it, not on a panel over it
    */
-  constructor({ isActive, onLook }) {
+  constructor({ isActive, onLook, view }) {
+    this.view = view;
     this.isActive = isActive;
     this.onLook = onLook;
     this.keys = new Set();
@@ -23,6 +25,7 @@ export class Input {
     this.tapTimers = new Map(); // key code -> pending release of a quick tap
     this.stick = { x: 0, y: 0 };
     this.dragLook = false; // mouse-drag look when pointer lock is unavailable
+    this.dragging = false; // the left button went down on the view and is still held
     this._bind();
   }
 
@@ -48,9 +51,14 @@ export class Input {
     };
   }
 
+  /** B held: show the walkable floor whatever the tint setting. */
+  get showFloor() {
+    return this.keys.has('KeyB');
+  }
+
   _bind() {
     window.addEventListener('keydown', (e) => {
-      if (!this.isActive() || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!this.isActive() || e.ctrlKey || e.metaKey || e.altKey || isEditable(e.target)) return;
       if (MOVE_KEYS.has(e.code)) {
         if (!e.repeat || !this.downAt.has(e.code)) this.downAt.set(e.code, performance.now());
         this.keys.add(e.code);
@@ -71,11 +79,18 @@ export class Input {
       }, left));
     });
     window.addEventListener('blur', () => this.reset());
+    // An open context menu takes the keyboard without blurring the window, so the keyup of a held key never
+    // arrives and the walker keeps going. The 3D view suppresses its menu; any other one drops held keys.
+    window.addEventListener('contextmenu', (e) => e.defaultPrevented || this.reset());
+    document.addEventListener('visibilitychange', () => document.hidden && this.reset());
+
+    this.view.addEventListener('mousedown', (e) => { if (e.button === 0) this.dragging = true; });
+    window.addEventListener('mouseup', (e) => { if (e.button === 0) this.dragging = false; });
 
     // Pointer-locked mouse look. Chrome occasionally emits a huge spurious delta; clamp it.
     document.addEventListener('mousemove', (e) => {
       if (!this.isActive()) return;
-      if (document.pointerLockElement || (this.dragLook && e.buttons & 1)) {
+      if (document.pointerLockElement || (this.dragLook && this.dragging && e.buttons & 1)) {
         this.onLook(clamp(e.movementX, -250, 250), clamp(e.movementY, -250, 250));
       }
     });
@@ -87,11 +102,15 @@ export class Input {
     let origin = null;
     let lookId = null;
     let last = null;
+    const rest = () => { // back to its resting place in the corner (style.css)
+      stickEl.classList.remove('on');
+      stickEl.style.left = stickEl.style.top = '';
+      knobEl.style.transform = 'translate(-50%, -50%)';
+    };
     this.resetTouch = () => {
       stickId = lookId = null;
       origin = last = null;
-      stickEl.classList.remove('on');
-      knobEl.style.transform = 'translate(-50%, -50%)';
+      rest();
     };
 
     zoneLeft.addEventListener('pointerdown', (e) => {
@@ -128,7 +147,7 @@ export class Input {
       if (e.pointerId !== stickId) return;
       stickId = null;
       this.stick.x = this.stick.y = 0;
-      stickEl.classList.remove('on');
+      rest();
     };
     zoneLeft.addEventListener('pointerup', endStick);
     zoneLeft.addEventListener('pointercancel', endStick);
@@ -160,6 +179,10 @@ function capture(el, id) {
   } catch {
     /* pointer already gone (very fast tap): events still arrive on the zone */
   }
+}
+
+function isEditable(el) {
+  return el instanceof HTMLElement && el.matches('input, textarea, select, [contenteditable]');
 }
 
 function clamp(v, lo, hi) {

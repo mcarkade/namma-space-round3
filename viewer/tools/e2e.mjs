@@ -52,6 +52,9 @@ async function ensurePlaying(page) {
   else if (st === 'map') await page.keyboard.press('KeyM');
   await sleep(1500);
 }
+// A point where the 3D view itself takes the click, not a place label drawn over it.
+const openView = (page) => V(page, () => [[640, 360], [640, 600], [200, 600], [1080, 600], [200, 200], [1080, 300]]
+  .find(([x, y]) => document.elementFromPoint(x, y)?.id === 'view'));
 const pos = (page) => V(page, () => ({ ...__viewer.player.pos, eyeY: __viewer.player.eyeY, yaw: __viewer.player.yaw }));
 
 /** Walk toward a world point holding W, steering by setting the yaw; resolves when within tol. */
@@ -97,9 +100,16 @@ async function walkTo(page, x, z, { tol = 0.12, ms = 20000, fast = true } = {}) 
     // Aim at the entrance label, which sits on the nearest wall at door-sign height.
     await aimAtEntrance(lp);
     await lp.waitForFunction(() => __viewer.wayfinding.aimed?.id === 'entrance');
+    await V(lp, () => {
+      for (const [id, text] of [['entrance', 'Main door, facing the stairs.'], ['reading-room', 'Quiet room past the stairs.']]) {
+        __viewer.wayfinding.placed.find((p) => p.id === id).description = text;
+      }
+    });
     await lp.keyboard.press('KeyE');
     check(await lp.textContent('#place-title') === 'Entrance' && await lp.isVisible('#place-info'),
       'E opens the aimed pin while pointer locked');
+    check(await lp.textContent('#place-desc') === 'Main door, facing the stairs.' && await lp.isVisible('#place-desc'),
+      'the place card shows its description');
     await lp.click('#place-close');
     await lp.waitForFunction(() => Boolean(document.pointerLockElement));
     // Moving the locked mouse to a coordinate first turns the player away from the pin.
@@ -111,6 +121,8 @@ async function walkTo(page, x, z, { tol = 0.12, ms = 20000, fast = true } = {}) 
     await lp.waitForFunction(() => Boolean(document.pointerLockElement));
     await lp.keyboard.press('/');
     await lp.fill('#place-query', 'reading room');
+    check(await lp.textContent('#place-result-0 .description') === 'Quiet room past the stairs.',
+      'search results show a description under the name');
     await lp.keyboard.press('Enter');
     await lp.waitForFunction(() => Boolean(document.pointerLockElement && __viewer.wayfinding.route));
     // a programmatic unlock stands in for Esc (Chrome swallows the Esc keydown while locked)
@@ -118,6 +130,13 @@ async function walkTo(page, x, z, { tol = 0.12, ms = 20000, fast = true } = {}) 
     await sleep(400);
     check((await V(lp, () => __viewer.state)) === 'paused' && (await lp.isVisible('#pause')), 'losing pointer lock shows the pause overlay');
     check(await lp.isHidden('#route-panel') && await V(lp, () => Boolean(__viewer.wayfinding.route)), 'pause hides the route panel and preserves directions');
+    check(await lp.isHidden('#ar-phone'), 'the phone AR offer stays hidden on a local address a phone cannot open');
+    await V(lp, () => { document.getElementById('ar-phone').hidden = false; });
+    await lp.click('#ar-phone');
+    await lp.waitForSelector('#ar-qr:not([hidden])');
+    check(/^data:image\/svg/.test(await lp.getAttribute('#ar-qr img', 'src')), 'the phone AR offer shows a QR code of this scene');
+    await lp.click('#ar-phone');
+    await V(lp, () => { document.getElementById('ar-phone').hidden = true; });
     await lp.keyboard.press('Escape');
     await lp.waitForFunction(() => __viewer.state === 'playing' && (document.pointerLockElement || __viewer.input.dragLook));
     check(await lp.isHidden('#pause'), 'Escape resumes from the pause menu');
@@ -131,6 +150,67 @@ async function walkTo(page, x, z, { tol = 0.12, ms = 20000, fast = true } = {}) 
     await lp.click('#resume');
     await sleep(900);
     check((await V(lp, () => __viewer.state)) === 'playing' && (await V(lp, () => Boolean(document.pointerLockElement))), 'Resume re-acquires pointer lock');
+    await V(lp, () => {
+      document.hasFocus = () => false;
+      window.dispatchEvent(new Event('blur'));
+      document.exitPointerLock();
+    });
+    await sleep(400);
+    check(await V(lp, () => __viewer.state === 'playing' && !document.pointerLockElement && __viewer.input.dragLook) &&
+      await lp.isHidden('#pause'), 'losing the mouse to another window keeps playing, without the menu');
+    await V(lp, () => delete document.hasFocus);
+    await sleep(800); // Chrome refuses a new capture right after an unlock
+    await lp.mouse.click(...await openView(lp));
+    await lp.waitForFunction(() => Boolean(document.pointerLockElement));
+    await lp.mouse.click(640, 360, { button: 'right' });
+    await sleep(300);
+    check(await V(lp, () => __viewer.state === 'playing' && !document.pointerLockElement && __viewer.input.dragLook) &&
+      await lp.isHidden('#pause'), 'right click releases the mouse without opening the menu');
+    check(await V(lp, () => !__viewer.renderer.domElement.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))),
+      'the 3D view suppresses the browser context menu');
+    const released = await pos(lp);
+    await lp.keyboard.down('KeyS');
+    await sleep(500);
+    await lp.keyboard.up('KeyS');
+    const walked = await pos(lp);
+    check(Math.hypot(walked.x - released.x, walked.z - released.z) > 0.1, 'walking still works after a right-click release');
+    await lp.keyboard.down('KeyW');
+    const dropped = await V(lp, () => {
+      document.body.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      return __viewer.input.keys.size === 0;
+    });
+    await lp.keyboard.up('KeyW');
+    check(dropped, 'a context menu outside the view drops held keys, so the walker cannot run on alone');
+    await lp.mouse.click(...await openView(lp));
+    await lp.waitForFunction(() => Boolean(document.pointerLockElement));
+    check(await V(lp, () => __viewer.state === 'playing'), 'left click on the view captures the mouse again');
+    const tint = () => V(lp, () => ({ on: __viewer.wayfinding.floorTint.mesh.visible, level: __viewer.wayfinding.floorTint.level }));
+    await sleep(800);
+    const still = await tint();
+    await lp.keyboard.down('KeyW');
+    await sleep(450);
+    const walking = await tint();
+    await lp.keyboard.up('KeyW');
+    await sleep(900);
+    const stopped = await tint();
+    check(!still.on && walking.on && walking.level === 1 && !stopped.on,
+      'the walkable floor tint shows while walking and fades out after stopping');
+    await lp.keyboard.down('KeyB');
+    await sleep(450);
+    const held = await tint();
+    await lp.keyboard.up('KeyB');
+    await lp.keyboard.press('KeyV');
+    await sleep(450);
+    const always = await tint();
+    await lp.keyboard.press('KeyV');
+    await lp.keyboard.down('KeyW');
+    await sleep(300);
+    const off = await tint();
+    await lp.keyboard.up('KeyW');
+    await lp.keyboard.press('KeyV');
+    check(held.on && always.on && !off.on &&
+      await lp.getAttribute('#floor-pick [data-mode="moving"]', 'aria-checked') === 'true',
+    'B shows the walkable floor while held; V cycles it through always, off and back to while moving');
     await lp.keyboard.press('KeyX');
     check(await lp.isHidden('#route-panel'), 'X clears directions while the mouse is locked');
 
@@ -532,7 +612,7 @@ console.log('FRAME moving:', f(moving));
 const dbg = await page.textContent('#debug');
 console.log('debug overlay:\n' + dbg);
 check(idle.frames > 100 && idle.fps > 50, 'idle frame rate >= 50 fps (vsync-bound)', f(idle));
-check(/fps/.test(dbg) && /pos /.test(dbg) && /layer /.test(dbg), 'debug overlay shows fps, position and layer');
+check(/fps/.test(dbg) && /pos /.test(dbg) && /layer /.test(dbg) && /keys .* right -?\d/.test(dbg), 'debug overlay shows fps, position, layer, held keys and movement axes');
 await shot(page, '10-debug');
 
 // --- render pauses when the tab is hidden
@@ -1015,6 +1095,15 @@ await page.context().close();
       sessionStorage.setItem('test-release', String(released));
     });
   });
+  await t.keyboard.press('m');
+  await t.waitForSelector('#map-areas:not([hidden])');
+  const areaTabs = await t.locator('#map-areas button').allTextContents();
+  await t.locator('#map-areas button').nth(1).tap();
+  check(areaTabs.length === 2 && /directions through Gallery entrance/.test(await t.textContent('#map-help')) &&
+    await V(t, () => __viewer.mapAreas[0].map.pois.flat().some((p) => p.id === 'stage')),
+    'the map shows the area behind the door as its own tab, with its places');
+  await t.keyboard.press('m');
+  await t.waitForFunction(() => __viewer.state === 'playing');
   await t.tap('#open-search');
   await t.fill('#place-query', 'stage');
   check(/via Gallery entrance/.test(await t.textContent('#place-results')) && await t.isHidden('#search-jump'),
@@ -1033,7 +1122,7 @@ await page.context().close();
   await t.keyboard.press('Escape');
   await t.waitForSelector('#doorway');
   check(/Stage/.test(await t.textContent('#doorway')), 'dismissing the prompt retains the destination at this door');
-  await t.keyboard.press('f');
+  await t.keyboard.press('e');
   await t.waitForURL('**/?scene=test-gallery&**');
   await t.waitForFunction(() => document.getElementById('scene-name').textContent === 'Opening Gallery exhibition hall');
   check(await t.isHidden('#loading .controls') && await t.isHidden('#start') && await t.isHidden('#loading .touch-note'),
@@ -1045,14 +1134,14 @@ await page.context().close();
     const { mesh, renderer, THREE, camera, wayfinding } = __viewer;
     return mesh.position.distanceTo(new THREE.Vector3(0.1, -0.04, 0.02)) < 1e-7 &&
       mesh.scale.equals(new THREE.Vector3(0.99, 0.99, 0.99)) && camera.fov === 57 &&
-      renderer.getClearColor(new THREE.Color()).getHexString() === '979290' && !wayfinding.showWalkway;
+      renderer.getClearColor(new THREE.Color()).getHexString() === '979290' && __viewer.floorMode === 'off';
   }), 'the new room applies its own mesh alignment and view settings, leaving routes in world coordinates');
   check(requests.join() === 'GET,HEAD' && await V(t, () => sessionStorage.getItem('test-release') === 'true'),
     'crossing releases the old GPU context and reuses the gallery after a version check');
   check(entry.x === 2.5 && entry.z === 0.95 && entry.yaw === Math.PI &&
     new URL(t.url()).searchParams.get('poi') === 'stage' && await V(t, () => __viewer.wayfinding.destination.id === 'stage') &&
     await t.textContent('#floor-flash') === 'Gallery exhibition hall',
-    'Escape then F enters the named area at the given heading and continues to the stage');
+    'Escape then E enters the named area at the given heading and continues to the stage');
   const label = await t.locator('#floor-flash').boundingBox();
   const mini = await t.locator('#mini').boundingBox();
   check(label.x + label.width < mini.x || label.y > mini.y + mini.height, 'the arrival label leaves the map clear');
@@ -1089,6 +1178,60 @@ await page.context().close();
   await t.waitForFunction(() => window.__viewer?.manifest.id === 'test-gallery' && __viewer.wayfinding.route?.exact);
   check(await V(t, () => __viewer.wayfinding.destination.id === 'stage') && !errors.length,
     'tapping Continue also preserves the destination', errors.join(' | '));
+  await context.close();
+}
+
+/* ------------------------------------------------------------ one map for the whole venue */
+{
+  const { context, page: t, errors } = await open('about:blank');
+  const gallery = 'test-gallery';
+  const door = {
+    id: 'side-door', name: 'Gallery entrance', position: [4.6, 0, 2.35], entryYaw: 0,
+    floor: 0, aliases: [], category: 'facility',
+    connection: { scene: gallery, entry: 'inside', name: 'Gallery', action: 'Enter gallery' },
+  };
+  const inside = {
+    ...door, id: 'inside', name: 'Gallery exit', position: [2.5, 0, 0.95], entryYaw: Math.PI,
+    connection: { scene: 'test-house', entry: door.id, name: 'Lobby', action: 'Exit gallery' },
+  };
+  const goal = { id: 'stage', name: 'Stage', position: [4.6, 0, 2.35], floor: 0, aliases: [], category: 'item' };
+  // The door's photo planes on each side place the gallery on this map.
+  const plane = (id, a, b) => ({ texture: `${id}-plane.jpg`, corners: [[a[0], 2, a[1]], [b[0], 2, b[1]], [a[0], 0, a[1]], [b[0], 0, b[1]]], uv: [[0, 1], [1, 1], [0, 0], [1, 0]] });
+  await t.route('**/scenes/index.json', (r) => r.fulfill({ json: [{ id: 'test-house' }, { id: gallery }] }));
+  await t.route('**/scenes/test-house/pois.json', (r) => r.fulfill({ json: [door] }));
+  await t.route('**/scenes/test-house/manifest.json', async (r) => {
+    const data = await (await r.fetch()).json();
+    return r.fulfill({ json: { ...data, surfaces: [plane('side-door', [5, 1.9], [5, 2.8])] } });
+  });
+  await t.route('**/scenes/test-gallery/**', async (r) => {
+    const url = r.request().url().replace('/test-gallery/', '/test-house/');
+    if (url.endsWith('pois.json')) return r.fulfill({ json: [inside, goal] });
+    if (url.endsWith('manifest.json')) {
+      const data = await (await r.fetch({ url })).json();
+      return r.fulfill({ json: { ...data, name: 'Gallery exhibition hall', surfaces: [plane('inside', [2, 0.5], [3, 0.5])] } });
+    }
+    return r.continue({ url });
+  });
+  await t.goto(`${base}?scene=test-house&debug=1&lock=0`);
+  await t.waitForSelector('#start:enabled');
+  await t.click('#start');
+  await t.waitForFunction(() => __viewer.wayfinding.doors.length && __viewer.minimap.joined.length);
+  await t.keyboard.press('m');
+  await t.waitForFunction(() => __viewer.state === 'map');
+  const stage = await V(t, () => {
+    const { minimap } = __viewer, v = minimap.bigView, cv = document.querySelector('#map-canvas');
+    const poi = minimap.bigPois(v.li).find((p) => p.id === 'stage');
+    const r = cv.getBoundingClientRect(), k = cv.width / r.width;
+    const [x, , z] = poi.position;
+    return { x: r.left + (v.a * x + v.c * z + v.e) / k, y: r.top + (v.b * x + v.d * z + v.f) / k, at: poi.position };
+  });
+  check(await t.isHidden('#map-areas') && /Select a place in test-gallery for directions/.test(await t.textContent('#map-help')) &&
+    Math.abs(stage.at[0] - 7) < 0.05 && Math.abs(stage.at[2] - 0.25) < 0.05,
+    'one map shows the area behind the door in place beyond it, with no tabs', JSON.stringify(stage.at));
+  await t.mouse.click(stage.x, stage.y);
+  await t.waitForFunction(() => __viewer.state !== 'map');
+  check(await V(t, () => __viewer.wayfinding.destination?.id === 'side-door' && __viewer.wayfinding.transfer?.goal?.id === 'stage') && !errors.length,
+    'selecting a place behind the door gives directions through it', errors.join(' | '));
   await context.close();
 }
 

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { nearestFloorIndex } from './nav.js';
+import { FloorTint } from './floor-tint.js';
 import { Router } from './route.js';
 import { arrivalLookAt, labelPosition } from './pois.js';
 import { facingDoor, liftPairs, onFloor, sceneTransfer } from './transfers.js';
@@ -7,6 +8,7 @@ import { WALK_SPEED } from './player.js';
 import { metres } from './navigation-ui.js';
 import { closestToPlace, hasArrived, routeProgress, nextCue, pointAt } from './path.js';
 import { $, toast } from './ui.js';
+import { say } from './voice.js';
 
 const PIN_DISTANCE = 25;
 const LABEL_HEIGHT = 30;   // px; labels closer than this vertically and overlapping horizontally collide
@@ -40,44 +42,6 @@ function splitRoute(points, floors) {
   return levels;
 }
 
-/**
- * The filmed path as short floor dashes, one level per floor. Where the path was walked more than
- * once, a dash near one already kept is dropped, so each stretch reads as a single line.
- */
-function walkwayDashes(points, nav, eyeHeight, floors) {
-  const SPACING = 0.25, NEAR = 0.45;
-  const resampled = [];
-  let last = null;
-  for (const [x, eyeY, z] of points) {
-    if (last && Math.hypot(x - last[0], z - last[2]) < SPACING) continue;
-    const y = nav.probeCell(nav.col(x), nav.row(z), eyeY - eyeHeight, 0.35, 0.35);
-    if (y === null) { last = null; resampled.push(null); continue; }
-    last = [x, y, z];
-    resampled.push(last);
-  }
-  const kept = new Map(), levels = floors.map(() => []);
-  const key = (x, z, f) => `${Math.floor(x / NEAR)},${Math.floor(z / NEAR)},${f}`;
-  for (let i = 1; i < resampled.length; i += 2) {
-    const a = resampled[i - 1], b = resampled[i];
-    if (!a || !b || Math.hypot(b[0] - a[0], b[2] - a[2]) > 0.6) continue;
-    const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, mz = (a[2] + b[2]) / 2;
-    const f = nearestFloorIndex(floors, my);
-    const cx = Math.floor(mx / NEAR), cz = Math.floor(mz / NEAR);
-    let near = false;
-    for (let dx = -1; dx <= 1 && !near; dx++) for (let dz = -1; dz <= 1 && !near; dz++) {
-      for (const [px, pz] of kept.get(`${cx + dx},${cz + dz},${f}`) ?? []) {
-        if (Math.hypot(px - mx, pz - mz) < NEAR) { near = true; break; }
-      }
-    }
-    if (near) continue;
-    const k = key(mx, mz, f);
-    if (!kept.has(k)) kept.set(k, []);
-    kept.get(k).push([mx, mz]);
-    levels[f].push([a, b]);
-  }
-  return levels;
-}
-
 // Keep the routing and collision points intact. A shared edge at each bend closes the cracks
 // between adjacent strips. Average only the rendered stair height across a few centimetres.
 function ribbon(segments, material, edge = EDGE) {
@@ -107,7 +71,7 @@ function ribbon(segments, material, edge = EDGE) {
 }
 
 export class Wayfinding {
-  constructor({ player, minimap, camera, scene, store, redrawMap, onPin, walkway = [], notices = [] }) {
+  constructor({ player, minimap, camera, scene, store, redrawMap, onPin, notices = [] }) {
     Object.assign(this, { player, minimap, camera, store, redrawMap, onPin, notices });
     this.nav = player.nav;
     this.floors = minimap.levels;
@@ -120,18 +84,7 @@ export class Wayfinding {
       color: 0x60e5ff, side: THREE.DoubleSide, depthTest: false, depthWrite: false, transparent: true, opacity: 0.91,
     });
     scene.add(this.routeGroup);
-    // Dashed white line along the filmed path: where the floor is walkable and the model clearest.
-    this.walkGroup = new THREE.Group();
-    this.showWalkway = true;
-    const walkMaterial = new THREE.MeshBasicMaterial({
-      color: 0xffffff, side: THREE.DoubleSide, depthTest: false, depthWrite: false, transparent: true, opacity: 0.42,
-    });
-    for (const segments of walkwayDashes(walkway, this.nav, player.eyeHeight, this.floors)) {
-      const mesh = ribbon(segments, walkMaterial, 0.025);
-      mesh.renderOrder = 99;
-      this.walkGroup.add(mesh);
-    }
-    scene.add(this.walkGroup);
+    this.floorTint = new FloorTint(this.nav);
     this.pending = new Map();
     this.requestId = 0;
     this.checkAt = 0;
@@ -255,12 +208,9 @@ export class Wayfinding {
       }
     }
     this.routeGroup.visible = !this.pinLayer.hidden;
-    // The walkway gives way to a route, so only one line is on the floor at a time.
-    this.walkGroup.visible = !this.pinLayer.hidden && this.showWalkway && !this.destination;
     // On the stairs, show the route on both floors so the next flight stays visible.
     const onStairs = this.minimap.levelAt(player.pos.y) === null;
     for (let i = 0; i < this.routeGroup.children.length; i++) this.routeGroup.children[i].visible = onStairs || i === floor;
-    for (let i = 0; i < this.walkGroup.children.length; i++) this.walkGroup.children[i].visible = onStairs || i === floor;
     if (this.pinLayer.hidden) {
       this.aim.hidden = true;
       return;
@@ -529,9 +479,14 @@ export class Wayfinding {
       const leg = this.transfer, via = this.destination;
       if (leg && $('place-dialog').open) return;
       this.clear();
+      this.spokenGoal = null;
       if (leg?.doorway && leg.goal) this.pendingDoor = { via, leg };
       if (leg) this.onTransfer(leg);
-      else toast(labelPosition(via) ? `Arrived at ${via.name}` : 'You have arrived');
+      else {
+        const text = labelPosition(via) ? `Arrived at ${via.name}` : 'You have arrived';
+        toast(text);
+        say(text);
+      }
       return;
     }
     const progress = routeProgress(route.points, pos);
@@ -578,5 +533,11 @@ export class Wayfinding {
       }));
     }
     if ($('route-cue').textContent !== secondary) $('route-cue').textContent = secondary;
+    if (route.points.length < 2) return;
+    if (this.spokenGoal !== this.destination) {
+      this.spokenGoal = this.destination;
+      say(`Walking to ${$('route-name').textContent}, ${Math.max(1, Math.round(distance))} metres`);
+    } else if (next !== undefined || face === 'Turn around') say(face === 'Turn around' ? face : cue);
+    else if ((turn?.kind === 'left' || turn?.kind === 'right') && turn.in < 3) say(`Turn ${turn.kind} ${turn.in < 1.5 ? 'now' : 'ahead'}`);
   }
 }

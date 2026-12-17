@@ -40,7 +40,7 @@ export function sceneTransfer(poi, sceneId, goal) {
 }
 
 // A linked place is searched in its own coordinate frame. Only the exit pin belongs on our map.
-export function doorDirectory(via, { places, nav, floors, splats }) {
+export function doorDirectory(via, { places, nav, floors, splats, surfaces = [] }) {
   if (!Array.isArray(places) || new Set(places.map((p) => p?.id)).size !== places.length) return null;
   const candidates = places.filter((p) => validPoi(p) && walkablePin(nav, floors, p));
   const { entry, poi } = via.connection;
@@ -51,7 +51,7 @@ export function doorDirectory(via, { places, nav, floors, splats }) {
   if (poi && !goal) return null;
   const [x, y, z] = entrance.position;
   const file = splats?.[splats.length === 1 ? 0 : entrance.floor];
-  return { via, goals, floors, from: { x, y, z }, goal, file };
+  return { via, goals, nav, floors, from: { x, y, z }, goal, file, entrance, surfaces };
 }
 
 export function searchAcrossDoors(local, doors, query) {
@@ -67,4 +67,48 @@ export function facingDoor(doors, player, floor, places, pending) {
     // The entry yaw faces away from this door when arriving in this scene.
     (via === pending || via.entryYaw == null || Math.cos(player.yaw - via.entryYaw) < 0) &&
     hasArrived(player.nav, player.pos, via.position, { floor, places }));
+}
+
+const WALL = 0.15; // m between the two photographed faces of a door
+
+/**
+ * Where the area behind a door lies on this area's map: the rigid motion that puts the far side's
+ * door photo plane against ours, facing it, one wall thickness apart. Each door's plane is the
+ * surface photographed for its pin (`<pin id>-plane`); the pin stands on that area's side.
+ * Returns {cos, sin, tx, tz}, mapping far (x, z) to here as (cos x - sin z + tx, sin x + cos z + tz),
+ * or null when either plane is missing.
+ */
+export function doorLink(hereSurfaces, herePin, farSurfaces, farPin) {
+  const face = (surfaces, pin) => {
+    const s = surfaces?.find((f) => typeof f?.texture === 'string' && f.texture.startsWith(`${pin.id}-plane`));
+    const xs = s?.corners?.map((c) => c[0]), zs = s?.corners?.map((c) => c[2]);
+    if (!xs?.length || ![...xs, ...zs].every(Number.isFinite)) return null;
+    const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cz = (Math.min(...zs) + Math.max(...zs)) / 2;
+    const [a, b] = [s.corners[0], s.corners.find((c) => Math.hypot(c[0] - s.corners[0][0], c[2] - s.corners[0][2]) > 0.1)];
+    if (!b) return null;
+    let nx = -(b[2] - a[2]), nz = b[0] - a[0];
+    const k = Math.hypot(nx, nz);
+    nx /= k; nz /= k;
+    if (nx * (pin.position[0] - cx) + nz * (pin.position[2] - cz) < 0) { nx = -nx; nz = -nz; } // toward the pin's side
+    return { cx, cz, nx, nz };
+  };
+  const here = face(hereSurfaces, herePin), far = face(farSurfaces, farPin);
+  if (!here || !far) return null;
+  // The far side's inward normal turns to point away from our side.
+  const angle = Math.atan2(-here.nz, -here.nx) - Math.atan2(far.nz, far.nx);
+  const cos = Math.round(Math.cos(angle) * 1e9) / 1e9, sin = Math.round(Math.sin(angle) * 1e9) / 1e9;
+  return {
+    cos, sin,
+    tx: here.cx - here.nx * WALL - (cos * far.cx - sin * far.cz),
+    tz: here.cz - here.nz * WALL - (sin * far.cx + cos * far.cz),
+  };
+}
+
+/** The same link seen from the far side. */
+export function invertLink({ cos, sin, tx, tz }) {
+  return { cos, sin: -sin, tx: -(cos * tx + sin * tz), tz: sin * tx - cos * tz };
+}
+
+export function applyLink(l, x, z) {
+  return [l.cos * x - l.sin * z + l.tx, l.sin * x + l.cos * z + l.tz];
 }

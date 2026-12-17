@@ -8,6 +8,7 @@ import { WALK_SPEED } from './player.js';
 import { onFloor } from './transfers.js';
 import { metres } from './navigation-ui.js';
 import { $, toast } from './ui.js';
+import { say } from './voice.js';
 
 const cm = (m) => (m < 1 ? `${Math.round(m * 100)} cm` : metres(m));
 
@@ -265,7 +266,7 @@ export class ArNavigation {
     const away = place && from
       ? `, about ${metres(Math.hypot(place.position[0] - from[0], place.position[2] - from[2]))} from your start` : '';
     const change = this.choices.length > 1 ? ' Elsewhere? Tap Change.' : '';
-    const aim = place?.markHint || 'Aim the ring at that spot on the floor.';
+    const aim = place?.markHint || 'Put the white circle on that spot on the floor.';
     const steps = {
       here: place?.markHint ? `Stand by ${name}. ${aim}${change}`
         : `Stand at ${name} and aim at the floor by your feet, then tap I'm here.${change}`,
@@ -472,11 +473,11 @@ export class ArNavigation {
       hint = this.viewer ? `${button.textContent} returns when tracking resumes.`
         : `${button.textContent} turns on once tracking starts.`;
     } else if (tracking && !useFeet && !this.hit) {
-      hint = 'No ring yet. Aim at level floor nearby.';
+      hint = 'Point the phone at the floor until a white circle appears.';
     } else if (tracking && !useFeet) {
       const gap = this.gap(place);
       ready = !gap;
-      hint = gap || `Ring on the spot? Tap ${button.textContent}.`;
+      hint = gap || `Circle on the spot? Tap ${button.textContent}.`;
     }
     if (button.disabled === ready) button.disabled = !ready;
     const target = $('ar-target');
@@ -496,7 +497,7 @@ export class ArNavigation {
     const want = Math.hypot(place.position[0] - first.model[0], place.position[2] - first.model[2]);
     if (Math.abs(ring / want - 1) <= SPAN_TOLERANCE) return '';
     const progress = `${ring.toFixed(1)} of ${metres(want)} from your start`;
-    return ring < want ? `Ring too close · ${progress}` : `Ring too far · ${progress}`;
+    return ring < want ? `Keep walking · ${progress}` : `Too far, step back · ${progress}`;
   }
 
   direction(kind) {
@@ -594,6 +595,7 @@ export class ArNavigation {
       const transfer = leg?.doorway && !leg.goal ? null : leg;
       this.direction(transfer ? '' : 'arrived');
       $('ar-detail').textContent = transfer?.instruction ?? 'You have arrived';
+      say(transfer?.instruction ?? `You have arrived at ${this.destination.name}`);
       $('ar-cue').textContent = transfer?.doorway ? 'Exit AR here. Realign after crossing.'
         : transfer ? 'Exit AR, then realign on the other side.' : '';
       return;
@@ -666,6 +668,10 @@ export class ArNavigation {
     }
     if ($('ar-detail').textContent !== detail) $('ar-detail').textContent = detail;
     if ($('ar-cue').textContent !== text) $('ar-cue').textContent = text;
+    if (cue.kind === 'floor' && !facingAway) say(text.replace(/ in .*$/, ''));
+    else if ((cue.kind === 'left' || cue.kind === 'right') && !facingAway && cue.in < 3) {
+      say(`Turn ${cue.kind} ${cue.in < 1.5 ? 'now' : 'ahead'}`);
+    }
   }
 
   async plan(pos, time) {

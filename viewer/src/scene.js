@@ -135,7 +135,7 @@ export async function loadDoorways({ placed, store, nav, floors }, scenes) {
   async function read(id) {
     const next = await loadManifest(id);
     const [grid, places] = await Promise.all([loadNav(next), fetchJson(`${next.base}/pois.json`, 'Places')]);
-    return { nav: grid, floors: next.floors, splats: next.splats, places };
+    return { nav: grid, floors: next.floors, splats: next.splats, surfaces: next.surfaces, places };
   }
   const links = await Promise.all(doors.map(async (door) => {
     const id = door.connection.scene;
