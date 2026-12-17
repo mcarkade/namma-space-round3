@@ -322,35 +322,65 @@ function createRenderer() {
   window.addEventListener('resize', onResize);
 }
 
+async function buildMesh(bytes, file) {
+  const m = new SplatMesh({
+    fileBytes: bytes,
+    fileName: file.name,
+    lod: params.get('lod') !== '0',
+    // Building a tree can cost more than drawing all the splats on a fast GPU.
+    lodAbove: quality === 'high' && !params.has('lod') ? 2_300_000 : 1_000_000,
+  });
+  await m.initialized;
+  if (released) return m.dispose();
+  if (!m.numSplats && !m.packedSplats?.lodSplats?.numSplats) throw new Error('Empty splat file');
+  m.quaternion.fromArray(manifest.splatQuaternion);
+  m.position.fromArray(manifest.splatPosition);
+  m.scale.setScalar(manifest.splatScale);
+  m.visible = false;
+  scene.add(m);
+  return m;
+}
+
 function prepareFloor(i, progress = () => {}, crossing = false) {
   const file = manifest.splats[i];
-  const read = async () => (crossing && await takeModel(file.url)) ||
-    fetchBytes(file.url, `The scene file (${file.name})`, progress);
-  return floorLoads[i] ??= read().then(async (bytes) => {
+  const preview = params.get('preview') !== '0' && file.preview;
+  const read = async () => {
+    const cached = crossing && await takeModel(file.url);
+    if (cached) return { bytes: cached, full: true };
+    if (preview) return { bytes: await fetchBytes(preview, `The scene file (${file.name})`, progress), full: false };
+    return { bytes: await fetchBytes(file.url, `The scene file (${file.name})`, progress), full: true };
+  };
+  return floorLoads[i] ??= read().then(async ({ bytes, full }) => {
     if (released) return;
     if (!player) setLoading({ text: 'Preparing the 3D view…', fraction: null });
+    let m;
     try {
-      const m = new SplatMesh({
-        fileBytes: bytes,
-        fileName: file.name,
-        lod: params.get('lod') !== '0',
-        // Building a tree can cost more than drawing all the splats on a fast GPU.
-        lodAbove: quality === 'high' && !params.has('lod') ? 2_300_000 : 1_000_000,
-      });
-      await m.initialized;
-      if (released) return m.dispose();
-      if (!m.numSplats && !m.packedSplats?.lodSplats?.numSplats) throw new Error('Empty splat file');
-      m.quaternion.fromArray(manifest.splatQuaternion);
-      m.position.fromArray(manifest.splatPosition);
-      m.scale.setScalar(manifest.splatScale);
-      m.visible = false;
-      scene.add(m);
-      meshes[i] = m;
-      return m;
+      m = await buildMesh(bytes, file);
     } catch {
       throw new ViewerError('Could not read the scene', `${file.name} is not a supported splat file.`);
     }
+    if (!m) return;
+    meshes[i] = m;
+    if (!full) upgradeFloor(i, m);
+    return m;
   });
+}
+
+/** Swap the quick preview for the full model once it has downloaded. The preview stays if this fails. */
+async function upgradeFloor(i, small) {
+  const file = manifest.splats[i];
+  try {
+    const big = await buildMesh(await fetchBytes(file.url, `The scene file (${file.name})`, () => {}), file);
+    if (!big) return;
+    if (released || meshes[i] !== small) return big.dispose();
+    meshes[i] = big;
+    floorLoads[i] = Promise.resolve(big);
+    if (mesh === small) selectFloor(big);
+    scene.remove(small);
+    small.dispose();
+  } catch (e) {
+    console.warn('[viewer] full model unavailable, keeping the preview', e);
+  }
 }
 
 function selectFloor(next) {

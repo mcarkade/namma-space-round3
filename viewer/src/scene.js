@@ -94,7 +94,11 @@ export async function loadManifest(id) {
     venue: typeof m.venue === 'string' ? m.venue.trim() : '',
     splat: m.splat,
     splatUrl: `${base}/${m.splat}`,
-    splats: (storeys ?? [m.splat]).map((name) => ({ name, url: `${base}/${name}` })),
+    // Optional: a smaller copy of each splat file, shown while the full one downloads.
+    splats: (storeys ?? [m.splat]).map((name, i) => {
+      const preview = Array.isArray(m.previewSplats) && typeof m.previewSplats[i] === 'string' ? m.previewSplats[i] : null;
+      return { name, url: `${base}/${name}`, ...(preview && { preview: `${base}/${preview}` }) };
+    }),
     splatQuaternion: m.splatQuaternion ?? [0, 0, 0, 1],
     splatPosition: Array.isArray(m.splatPosition) && m.splatPosition.length === 3 &&
       m.splatPosition.every(Number.isFinite) ? m.splatPosition : [0, 0, 0],
