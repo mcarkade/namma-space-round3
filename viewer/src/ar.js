@@ -134,20 +134,21 @@ export class ArNavigation {
     this.checked = null;
     this.startFloor = 0; // WebXR local-floor is at the level where this session began.
     this.heights = [];
-    const { x, y, z } = this.way.player.pos; // where the 3D view stands: usually the entrance
+    const { x, y, z } = this.way.player.pos; // where the 3D view stands: the visitor put it where they really are
     this.startGuess = [x, y, z];
+    this.startYaw = this.way.player.yaw;
+    this.steady = 0;
+    this.marks = [];
     this.places = alignmentPlaces(this.way.placed);
-    this.setPhase('here');
+    this.setPhase('start');
     session.addEventListener('visibilitychange', () => {
       if (this.session === session && session.visibilityState !== 'visible') this.pauseTracking();
     });
     // A reset can change the axes under every existing mark. Wait for a new pose and pair.
     this.space.addEventListener('reset', () => {
       if (this.session !== session) return;
-      this.pauseTracking();
-      this.T = null;
-      this.startFloor = 0;
-      this.setPhase('here', 'Tracking restarted. Confirm your current place and mark a second place again.');
+      toast('Tracking restarted. Stand at your spot in the 3D view and open AR again.', 6000);
+      session.end();
     });
     this.renderer.setAnimationLoop((time, frame) => this.frame(time, frame));
   }
@@ -206,6 +207,15 @@ export class ArNavigation {
     this.picker?.close();
     this.phase = phase;
     this.note = note;
+    // Walking needs only the route card and Exit; starting needs only one line of text.
+    $('ar-actions').hidden = phase === 'guide' || phase === 'start';
+    if (phase === 'start') {
+      $('ar-phase').hidden = $('ar-result').hidden = true;
+      $('ar-step').textContent = 'Hold the phone up, facing the way the 3D view faced. Lining up…';
+      $('ar-step').hidden = false;
+      this.updateVisibility();
+      return;
+    }
     if (phase === 'here') {
       if (this.T && this.lastPos) this.startFloor = this.lastPos[1] - this.T.t[1];
       this.startGuess = this.lastPos ?? this.startGuess;
@@ -367,6 +377,21 @@ export class ArNavigation {
     this.flash(`Aligned using marks ${metres(fit.phoneSpan)} apart. Follow the arrows on the floor.`, 6000);
   }
 
+  /**
+   * The visitor stood the 3D view where they really are, facing the way they face, before opening AR. The phone's
+   * spot on the floor becomes that spot and its heading that heading: no marks to take.
+   */
+  alignFromView() {
+    const q = this.orientation;
+    const f = new THREE.Vector3(0, 0, -1).applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w));
+    const yaw = this.startYaw - Math.atan2(-f.x, -f.z);
+    const [px, , pz] = this.viewer;
+    this.T = shiftTo({ yaw, t: [0, 0, 0] }, this.startGuess, [px, 0, pz]);
+    this.setTransform();
+    this.setPhase('guide');
+    this.flash('Follow the arrows on the floor.', 3000);
+  }
+
   flash(text, duration = 4000) {
     $('ar-step').textContent = text;
     $('ar-step').hidden = false;
@@ -438,7 +463,9 @@ export class ArNavigation {
         this.lost = this.lostLong = false;
         this.updateVisibility();
       }
-      if (this.phase !== 'guide') {
+      if (this.phase === 'start') {
+        if (++this.steady >= 20) this.alignFromView();
+      } else if (this.phase !== 'guide') {
         this.updateHit(frame);
         this.markReady();
       }
